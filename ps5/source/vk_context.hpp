@@ -132,7 +132,7 @@ public:
 private:
     unsigned memory_type(unsigned bits,VkMemoryPropertyFlags flags);
     std::unique_ptr<Buffer> buffer(VkDeviceSize size,VkBufferUsageFlags usage);
-    VkRenderPass render_pass(VkFormat,unsigned samples,bool depth);
+    VkRenderPass render_pass(VkFormat,unsigned samples,bool depth,unsigned clear_mask=0);
     VkDescriptorPool descriptor_pool();
     void start(); void setup_display(unsigned width,unsigned height); void destroy();
     void load_pipeline_cache(); void save_pipeline_cache();
@@ -184,7 +184,7 @@ private:
     DrawBindings last_bindings_{};bool bindings_valid_{};
     bool trace_submission_{};
     VkDescriptorSetLayout descriptor_layout_{}; VkPipelineLayout pipeline_layout_{};
-    std::map<std::array<unsigned,3>,VkRenderPass> passes_;
+    std::map<std::array<unsigned,4>,VkRenderPass> passes_;
     std::map<PipelineState,VkPipeline> pipelines_;
     std::map<std::array<std::uint32_t,15>,VkSampler> samplers_;
     std::array<VkShaderModule,9> shaders_{};

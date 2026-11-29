@@ -118,16 +118,20 @@ bool VulkanD3D9Device::prepare_native(std::uint32_t type,std::int32_t base,std::
     constexpr VkFormat formats[]{VK_FORMAT_R32_SFLOAT,VK_FORMAT_R32G32_SFLOAT,VK_FORMAT_R32G32B32_SFLOAT,VK_FORMAT_R32G32B32A32_SFLOAT,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_USCALED};
     for(const auto& e:decl->elements){
         if(e.stream==platform::PcDeclEndStream)break;
-        if(e.type>5||(e.type==5&&!uscaled_supported_)||e.stream>=streams.size())return false;
+        if(e.type>5||e.stream>=streams.size())return false;
         const auto& stream=streams[e.stream];auto* buffer=object(stream.buffer);if(!buffer)return false;
         const unsigned need=e.type<=3?4u*(e.type+1):4u;
         if(std::uint64_t(stream.offset)+std::uint64_t(std::int64_t(base)+high)*stream.stride+e.offset+need>buffer->bytes.size())return false;
         native_state_.strides[e.stream]=stream.stride;
+        const VkFormat fmt=(e.type==5&&!uscaled_supported_)?VK_FORMAT_R8G8B8A8_UNORM:formats[e.type];
         for(const auto& input:vs->program.inputs)if(input.usage==e.usage&&input.usage_index==e.usage_index){
             if(input.reg>=16)return false;
-            native_state_.attributes[input.reg]={e.stream,formats[e.type],e.offset};
-            native_state_.vertex_blobs[32]&=~(1<<input.reg);
-            if(e.type==4)native_state_.vertex_blobs[32]|=1<<input.reg;
+            native_state_.attributes[input.reg]={e.stream,fmt,e.offset};
+            auto bits=static_cast<std::uint32_t>(native_state_.vertex_blobs[32]);
+            bits&=~((1u<<input.reg)|(1u<<(16u+input.reg)));
+            if(e.type==4)bits|=1u<<input.reg;
+            else if(e.type==5&&!uscaled_supported_)bits|=1u<<(16u+input.reg);
+            native_state_.vertex_blobs[32]=static_cast<std::int32_t>(bits);
         }
     }
     native_vertices_=true;native_base_=base;native_start_=start;native_count_=unsigned(total);pretransformed_=false;return true;

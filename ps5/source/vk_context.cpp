@@ -424,11 +424,31 @@ void Context::transition(const Texture& t,VkImageLayout layout){
     end_pass();VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.oldLayout=t->layout;barrier.newLayout=layout;barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     barrier.image=t->image;barrier.subresourceRange={t->aspect,0,t->levels,0,t->layers};
-    const bool undefined=t->layout==VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.srcAccessMask=undefined?0:VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
-    vkCmdPipelineBarrier(command_,undefined?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&barrier);t->layout=layout;
+    auto stage_access=[](VkImageLayout l,bool src,VkPipelineStageFlags& stage,VkAccessFlags& access){
+        switch(l){
+        case VK_IMAGE_LAYOUT_UNDEFINED:
+            stage=src?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;access=0;break;
+        case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_TRANSFER_BIT;access=VK_ACCESS_TRANSFER_WRITE_BIT;break;
+        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_TRANSFER_BIT;access=VK_ACCESS_TRANSFER_READ_BIT;break;
+        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;access=VK_ACCESS_SHADER_READ_BIT;break;
+        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;access=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;break;
+        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            access=VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;break;
+        case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+            stage=src?VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT:VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;access=0;break;
+        default:
+            stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;access=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;break;
+        }
+    };
+    VkPipelineStageFlags src_stage{},dst_stage{};
+    stage_access(t->layout,true,src_stage,barrier.srcAccessMask);
+    stage_access(layout,false,dst_stage,barrier.dstAccessMask);
+    vkCmdPipelineBarrier(command_,src_stage,dst_stage,0,0,nullptr,0,nullptr,1,&barrier);t->layout=layout;
 }
 Slice Context::allocate(const void* data,std::size_t size,VkDeviceSize alignment){
     start();alignment=std::max(alignment,properties_.limits.minUniformBufferOffsetAlignment);
@@ -454,20 +474,25 @@ Slice Context::uniform(unsigned slot,const void* data,std::size_t size){
     bytes.assign(static_cast<const std::uint8_t*>(data),static_cast<const std::uint8_t*>(data)+size);
     return previous=allocate(data,size);
 }
-VkRenderPass Context::render_pass(VkFormat format,unsigned samples,bool depth){
-    const std::array<unsigned,3> key{unsigned(format),samples,unsigned(depth)};if(auto it=passes_.find(key);it!=passes_.end())return it->second;
+VkRenderPass Context::render_pass(VkFormat format,unsigned samples,bool depth,unsigned clear_mask){
+    const std::array<unsigned,4> key{unsigned(format),samples,unsigned(depth),clear_mask};if(auto it=passes_.find(key);it!=passes_.end())return it->second;
     VkAttachmentDescription attachments[2]{};attachments[0].format=format;attachments[0].samples=VkSampleCountFlagBits(samples);
-    attachments[0].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;attachments[0].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    attachments[0].loadOp=(clear_mask&1u)?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;attachments[0].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
     attachments[0].initialLayout=attachments[0].finalLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachments[1].format=depth_format_;attachments[1].samples=VkSampleCountFlagBits(samples);
-    attachments[1].loadOp=attachments[1].stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachments[1].loadOp=(clear_mask&2u)?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachments[1].stencilLoadOp=(clear_mask&4u)?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
     attachments[1].storeOp=attachments[1].stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
     attachments[1].initialLayout=attachments[1].finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     VkAttachmentReference colour{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},z{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};subpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;subpass.colorAttachmentCount=1;subpass.pColorAttachments=&colour;if(depth)subpass.pDepthStencilAttachment=&z;
     VkSubpassDependency dependencies[2]{};
     dependencies[0].srcSubpass=VK_SUBPASS_EXTERNAL;dependencies[0].dstSubpass=0;dependencies[1].srcSubpass=0;dependencies[1].dstSubpass=VK_SUBPASS_EXTERNAL;
-    for(auto& d:dependencies){d.srcStageMask=d.dstStageMask=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;d.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;d.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;}
+    for(auto& d:dependencies){
+        d.srcStageMask=d.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        d.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        d.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    }
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};info.attachmentCount=depth?2:1;info.pAttachments=attachments;info.subpassCount=1;info.pSubpasses=&subpass;info.dependencyCount=2;info.pDependencies=dependencies;
     VkRenderPass result{};require(vkCreateRenderPass(device_,&info,nullptr,&result),"Create render pass");passes_[key]=result;return result;
 }
@@ -485,7 +510,26 @@ void Context::target(const Target& target){
     vkCmdBeginRenderPass(command_,&info,VK_SUBPASS_CONTENTS_INLINE);pass_live_=true;
 }
 void Context::clear(const Target& target,unsigned flags,std::uint32_t argb,float depth,unsigned stencil_value){
-    this->target(target);VkClearAttachment a[2]{};unsigned count=0;
+    if(!target.colour)throw std::runtime_error("Missing Vulkan colour target");start();
+    const unsigned clear_mask=(flags&1u)|(target.depth?(flags&6u):0u);
+    if(!clear_mask)return;
+    if(!pass_live_||target.colour!=active_.colour||target.depth!=active_.depth||target.face!=active_.face||target.level!=active_.level){
+        end_pass();transition(target.colour,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);transition(target.depth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        const auto w=std::max(1u,target.colour->width>>target.level),h=std::max(1u,target.colour->height>>target.level);
+        if(target.depth&&(target.depth->width!=w||target.depth->height!=h||target.depth->samples!=target.colour->samples))throw std::runtime_error("Vulkan depth/colour target mismatch");
+        active_=target;active_pass_=render_pass(target.colour->format,unsigned(target.colour->samples),bool(target.depth),clear_mask);
+        VkImageView views[]{target.colour->attachment(target.face,target.level),target.depth?target.depth->attachment():VK_NULL_HANDLE};
+        VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};framebuffer.renderPass=active_pass_;framebuffer.attachmentCount=target.depth?2:1;framebuffer.pAttachments=views;framebuffer.width=w;framebuffer.height=h;framebuffer.layers=1;
+        VkFramebuffer result{};require(vkCreateFramebuffer(device_,&framebuffer,nullptr,&result),"Create framebuffer");frames_[frame_].framebuffers.push_back(result);
+        VkClearValue clear_values[2]{};
+        clear_values[0].color={{float((argb>>16)&255)/255,float((argb>>8)&255)/255,float(argb&255)/255,float(argb>>24)/255}};
+        clear_values[1].depthStencil={depth,stencil_value&255};
+        VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};info.renderPass=active_pass_;info.framebuffer=result;info.renderArea.extent={w,h};
+        info.clearValueCount=target.depth?2u:1u;info.pClearValues=clear_values;
+        vkCmdBeginRenderPass(command_,&info,VK_SUBPASS_CONTENTS_INLINE);pass_live_=true;
+        return;
+    }
+    VkClearAttachment a[2]{};unsigned count=0;
     if(flags&1){a[count].aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;auto& c=a[count++].clearValue.color.float32;
         c[0]=float((argb>>16)&255)/255;c[1]=float((argb>>8)&255)/255;c[2]=float(argb&255)/255;c[3]=float(argb>>24)/255;}
     if(target.depth&&(flags&6)){a[count].aspectMask=(flags&2?VK_IMAGE_ASPECT_DEPTH_BIT:0)|(flags&4?VK_IMAGE_ASPECT_STENCIL_BIT:0);a[count++].clearValue.depthStencil={depth,stencil_value&255};}

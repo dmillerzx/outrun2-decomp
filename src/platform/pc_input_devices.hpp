@@ -23,6 +23,7 @@ struct PcDirectInputPad {
     std::uint32_t pov{0xffffffffu};
     std::array<std::uint8_t,32> buttons{};
 };
+void native_pc_input_set_pad_name(const char* name);
 void native_pc_input_set_pad(NativeRuntimeContext&,const PcDirectInputPad&);
 // 403DE0 (41779B, after the D3D device): DirectInput8Create, EnumDevices
 // (game controllers -> 403EF0), then the keyboard. Runs once.

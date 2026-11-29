@@ -95,6 +95,14 @@ void map_state(NativeRuntimeContext& c,State& s){
     }
     s.mode_78026c=c.mode_state.current;
 }
+std::string& pad_device_name(){
+#if defined(OR2_ANDROID)
+    static std::string name="Gamepad";
+#else
+    static std::string name="Nintendo Switch Controller";
+#endif
+    return name;
+}
 // DIDEVICEINSTANCEA (0x244 bytes) of the pad.
 void device_instance(std::uint8_t* p,bool keyboard){
     std::memset(p,0,0x244);put32(p,0x244);
@@ -102,8 +110,10 @@ void device_instance(std::uint8_t* p,bool keyboard){
         std::memcpy(p+0x28,"Keyboard",9);std::memcpy(p+0x12c,"Keyboard",9);return;}
     std::memcpy(p+4,PadGuid,16);std::memcpy(p+0x14,PadGuid,16);
     put32(p+0x24,0x0115u);                                  // DI8DEVTYPE_GAMEPAD, standard subtype
-    static const char name[]="Nintendo Switch Controller";
-    std::memcpy(p+0x28,name,sizeof name);std::memcpy(p+0x12c,name,sizeof name);
+    const auto& name=pad_device_name();
+    const std::size_t len=std::min<std::size_t>(name.size(),259u);
+    std::memcpy(p+0x28,name.data(),len);p[0x28+len]='\0';
+    std::memcpy(p+0x12c,name.data(),len);p[0x12c+len]='\0';
 }
 // 5802DD sprintf / 580265 _vsnprintf over guest memory: the integer, character
 // and string conversions with flags, width and precision.
@@ -150,6 +160,7 @@ std::uint32_t scan_to_vk(std::uint32_t scan){
 constexpr std::uint32_t PadAxes=5u,PadButtons=10u;
 }
 NativePcInputStats& native_pc_input_stats(){return stats_;}
+void native_pc_input_set_pad_name(const char* name){if(name&&*name)pad_device_name()=name;}
 void native_pc_input_set_pad(NativeRuntimeContext&,const PcDirectInputPad& pad){state().pad=pad;}
 const std::uint8_t* native_pc_input_record(NativeRuntimeContext&){return state().record.data();}
 namespace {

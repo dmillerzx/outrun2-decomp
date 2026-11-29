@@ -18,6 +18,7 @@
 #include <dirent.h>
 
 #include "runtime/game_host.hpp"
+#include "platform/pc_input_devices.hpp"
 #include "platform/pc_scene_renderer.hpp"
 #include "platform/native_runtime.hpp"
 #include "platform/retail_asset_store.hpp"
@@ -482,6 +483,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             controller = SDL_GameControllerOpen(i);
             if (controller) {
                 LOGI("Connected GameController: %s", SDL_GameControllerName(controller));
+                outrun::platform::native_pc_input_set_pad_name(SDL_GameControllerName(controller));
                 s_active_controller = controller;
                 break;
             }
@@ -532,6 +534,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                     controller = SDL_GameControllerOpen(i);
                     if (controller) {
                         LOGI("Dynamically connected GameController: %s", SDL_GameControllerName(controller));
+                        outrun::platform::native_pc_input_set_pad_name(SDL_GameControllerName(controller));
                         s_active_controller = controller;
                         if (!s_active_haptic) {
                             SDL_Joystick* joy = SDL_GameControllerGetJoystick(s_active_controller);

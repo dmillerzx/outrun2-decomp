@@ -54,7 +54,7 @@ constants = ''.join(f'layout(constant_id={i}) const int instruction{i}=-1;\n' fo
 constants += 'layout(constant_id=32) const int colour_inputs=0;\n'
 native = native[:native.index('void main(){')] + constants + '''void main(){
     for(int k=0;k<12;++k)R[k]=vec4(0.0);
-''' + ''.join(f'V[{i}]=in_v{i};if((colour_inputs & {1<<i})!=0)V[{i}]=V[{i}].zyxw;\n' for i in range(16)) + '''
+''' + ''.join(f'V[{i}]=in_v{i};if((colour_inputs & {1<<i})!=0)V[{i}]=V[{i}].zyxw;if((colour_inputs & {1<<(16+i)})!=0)V[{i}]=round(V[{i}]*255.0);\n' for i in range(16)) + '''
     oPos=vec4(0.0);oFog=vec4(1.0);oPts=vec4(0.0);oD[0]=vec4(0.0);oD[1]=vec4(0.0);
     for(int k=0;k<8;++k)oT[k]=vec4(0.0);
 ''' + ''.join(f'if(instruction{i}>=0)run(instruction{i});\n' for i in range(32)) + '''
@@ -113,7 +113,11 @@ for name, source in sources.items():
     path = args.output.parent / name
     path.write_text(source)
     binary = path.with_suffix(path.suffix+'.spv')
-    subprocess.run([args.compiler, '-V', '--target-env', 'vulkan1.0', '-o', str(binary), str(path)], check=True)
+    if Path(args.compiler).stem.lower() == 'glslc':
+        stage = 'vert' if name.endswith('.vert') else 'frag'
+        subprocess.run([args.compiler, '-x', 'glsl', f'-fshader-stage={stage}', '--target-env=vulkan1.0', '-o', str(binary), str(path)], check=True)
+    else:
+        subprocess.run([args.compiler, '-V', '--target-env', 'vulkan1.0', '-o', str(binary), str(path)], check=True)
     subprocess.run([args.validator, '--target-env', 'vulkan1.0', str(binary)], check=True)
     data = binary.read_bytes()
     binaries[name]=binary
