@@ -458,6 +458,20 @@ set_tests_properties(host_nro_menu_to_game PROPERTIES LABELS "integration;retail
 add_test(NAME host_nro_cache_only COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_nro_cache_only.sh
   $<TARGET_FILE:host_nro> "${OR2_PC_ASSET_ROOT}")
 set_tests_properties(host_nro_cache_only PROPERTIES LABELS "integration;retail" TIMEOUT 1800)
+
+set(OR2_HOST_LIB_SOURCES ${OR2_ENTRY_SOURCES})
+list(FILTER OR2_HOST_LIB_SOURCES EXCLUDE REGEX "switch/source/main\\.cpp$")
+add_executable(test_pad_ui_regression tests/test_pad_ui_regression.cpp src/input/dual_sense.cpp ${OR2_HOST_LIB_SOURCES})
+target_compile_definitions(test_pad_ui_regression PRIVATE __SWITCH__ OUTRUN_SWITCH_STUB)
+target_include_directories(test_pad_ui_regression PRIVATE src tests/support/switch_stub)
+target_compile_features(test_pad_ui_regression PRIVATE cxx_std_17)
+target_link_libraries(test_pad_ui_regression PRIVATE outrun_driving outrun_pc_pmt ZLIB::ZLIB)
+if(OR2_HOST_VORBIS)
+  target_include_directories(test_pad_ui_regression PRIVATE ${CMAKE_BINARY_DIR}/vorbis_include)
+  target_compile_definitions(test_pad_ui_regression PRIVATE OR2_HAVE_VORBIS=1)
+  target_link_libraries(test_pad_ui_regression PRIVATE /usr/lib/x86_64-linux-gnu/libvorbisfile.so.3 /usr/lib/x86_64-linux-gnu/libvorbis.so.0 /usr/lib/x86_64-linux-gnu/libogg.so.0)
+endif()
+add_test(NAME pad_ui_regression COMMAND test_pad_ui_regression)
 add_executable(test_switch_renderer_r122
   tests/test_switch_renderer_r122.cpp
   switch/source/switch_renderer.cpp)

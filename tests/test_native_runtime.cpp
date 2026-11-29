@@ -1,4 +1,9 @@
 #include "platform/native_runtime.hpp"
+#include "platform/race_area_runtime.hpp"
+#include "platform/race_end_modes.hpp"
+#include "platform/race_end_runtime.hpp"
+#include "platform/race_robots_runtime.hpp"
+#include "system/exe_image.hpp"
 #include "frontend_course_fixture.hpp"
 #include <array>
 #include <algorithm>
@@ -386,5 +391,39 @@ int main(){
     req(platform::native_runtime_event_function36_invoke(c3,0x49e4c0u,405u)&&!c3.event_function36.initialized&&c3.event_function36.destroy_calls==1u,"r104 event36 native destroy lifecycle");
     req(!platform::native_runtime_event_function36_invoke(c3,0x49e490u,7u),"r104 event36 rejects unrelated event");
     auto bad=b;bad[0]='X';const std::string badp="r089-event-metadata-bad.bin";{std::ofstream f(badp,std::ios::binary);f.write(reinterpret_cast<const char*>(bad.data()),std::streamsize(bad.size()));}platform::NativeRuntimeContext c2;req(!platform::load_event_metadata_file(badp.c_str(),c2,&err),"reject bad magic");std::remove(badp.c_str());
+
+    // OutRun2SP Goal D (ending id 6, mode 24 state 5, frame >= 0x460):
+    // 4524E0 sets flag 0x10000 on both ROB01 ([79F010] = 7A01E0) and ROB02 ([79F04C] = 7A0270)
+    // without overflowing camera_79fe10 or hitting an unmapped PC 0x7A0274 fault.
+    if(platform::exe_image_loaded()){
+        platform::NativeRuntimeContext end_ctx;
+        end_ctx.mode_state.current=24u;
+        end_ctx.event_state.slots[6].flags=2u;
+        end_ctx.event_state.slots[6].work_token=platform::NativeRaceRobots::AutosceneWorkBase;
+        end_ctx.event_state.slots[362].flags=2u;
+        end_ctx.event_state.slots[362].work_token=platform::PcRaceRobotState::WorkBase;
+        end_ctx.event_state.slots[363].flags=2u;
+        end_ctx.event_state.slots[363].work_token=platform::PcRaceRobotState::WorkBase+0x90u;
+        end_ctx.event_state.slots[385].flags=2u;
+        end_ctx.event_state.slots[385].work_token=0x79fe10u;
+        (void)platform::native_race_area_memory(end_ctx,nullptr,true);
+        auto put_u32=[](std::uint8_t* p,std::uint32_t v){std::memcpy(p,&v,4);};
+        auto get_u32=[](const std::uint8_t* p){std::uint32_t v;std::memcpy(&v,p,4);return v;};
+        put_u32(end_ctx.race.robots.autoscene_work.data()+0x10u,0x460u);
+        put_u32(end_ctx.race.robots.autoscene_work.data()+0x1cu,2u);
+        auto& end_state=platform::native_race_end(end_ctx);
+        put_u32(end_state.state.ending_7d3a74.data(),5u);
+        put_u32(end_state.state.ending_638df0.data()+(0x638e98u-0x638df0u),6u);
+        req(platform::native_race_end_mode(end_ctx,24u,0x49a710u,platform::NativeModePhase::Control),
+            "mode 24 OutRun2SP ending id 6 control runs");
+        req(end_state.fault==0u,"mode 24 ending id 6 at frame 0x460 does not fault on 0x7A0274");
+        req((get_u32(end_ctx.race.robots.state.works.data()+4u)&0x10000u)!=0u,
+            "mode 24 ending id 6 marks ROB01 work+4 paused bit in robot works");
+        req((get_u32(end_ctx.race.robots.state.works.data()+0x94u)&0x10000u)!=0u,
+            "mode 24 ending id 6 marks ROB02 work+4 paused bit in robot works");
+        req(get_u32(end_ctx.event_function36.car_select.camera_79fe10.data()+0x3d4u)==0u,
+            "camera_79fe10 tail does not shadow ROB01+4 in race_end_runtime");
+    }
+
     std::printf("native_runtime: %u checks passed\n",checks);return 0;
 }

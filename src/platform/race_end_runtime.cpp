@@ -292,7 +292,11 @@ template<class F> bool run_end(NativeRuntimeContext& c,F&& body,driving::PcMatri
     auto& shared=c.event_function36.car_select;
     m.map(0x82e7f0u,shared.body_82e7f0.data(),shared.body_82e7f0.size());
     std::uint32_t camera_79f574=0x79fe10u,mode_78026c=c.mode_state.current;
-    m.map(0x79f574u,reinterpret_cast<std::uint8_t*>(&camera_79f574),4);m.map(0x79fe10u,shared.camera_79fe10.data(),shared.camera_79fe10.size());
+    // The camera work 79FE10 is 0x3D0 bytes on PC; ROB01..ROB08 works follow at 7A01E0.
+    // Ending id 6 (4524E0) and 487B70 update robot works via 79F010 / 79F04C.
+    m.map(0x79f574u,reinterpret_cast<std::uint8_t*>(&camera_79f574),4);
+    m.map(0x79fe10u,shared.camera_79fe10.data(),PcRaceRobotState::WorkBase-0x79fe10u);
+    m.map(PcRaceRobotState::WorkBase,c.race.robots.state.works.data(),c.race.robots.state.works.size());
     m.map_const(0x78026cu,reinterpret_cast<const std::uint8_t*>(&mode_78026c),4);
     // [63960C]: the rankings book pointer (453440 at boot), the book itself is PcRaceEndState's.
     const std::uint32_t book_63960c=PcRaceEndState::BookBase;

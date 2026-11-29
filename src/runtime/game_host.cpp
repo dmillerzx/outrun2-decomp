@@ -499,10 +499,9 @@ void map_pad(GameHost& s,platform::NativeInputState& out,std::uint64_t held,std:
             (in_race?0u:(((down&PadL)?0x10u:0u)|((down&PadR)?0x20u:0u)))|
             ((down&PadX)?0x8000u:0u)|((down&PadY)?0x4000u:0u)|
             ((down&PadX)?0x40000u:0u);   // view change (484A40: feature 0x40000; X is the PC device view button 0x10)
-        // PC device bits 0x1000 / 0x2000 (4536C0, 407930 +8) are buttons of their own, not the
-        // D-pad: 0x2000 toggles the car class (4C9290) and the music list (4C9940). They were
-        // mapped to Left/Right, so Right also changed the class. ZL / ZR now (not used in menus).
-        out.frontend.device_held=((down&PadZL)?0x1000u:0u)|((down&PadZR)?0x2000u:0u);   // one frame per press (4C9290 toggles on every frame it sees the bit)
+        // PC device bits 0x10 / 0x1000 / 0x2000 (4536C0, 407930 +8): 0x10 changes car colour (4C9290)
+        // and picks Random music (4C9940); 0x2000 toggles the car class (4C9290) and the music list (4C9940).
+        out.frontend.device_held=((down&PadX)?0x10u:0u)|((down&PadZL)?0x1000u:0u)|((down&PadZR)?0x2000u:0u);   // one frame per press (4C9290 toggles on every frame it sees the bit)
     }
     // PC device record for 453BB0 (joystick configuration 5A7B50[0]: steer
     // axis 0x0E, accelerator 0x0D, brake 0x0C, shift up 0x2, shift down 0x8,

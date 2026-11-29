@@ -49,7 +49,7 @@ platform::NativeInputState DualSenseInput::update(const PadSample& p,std::uint32
     if(!in_race){if(down&L1)f|=0x10u;if(down&R1)f|=0x20u;}
     if(down&Square)f|=0x8000u|0x40000u;
     if(down&Triangle)f|=0x4000u;
-    out.frontend.device_held=((down&L2)?0x1000u:0u)|((down&R2)?0x2000u:0u);
+    out.frontend.device_held=((down&Square)?0x10u:0u)|((down&L2)?0x1000u:0u)|((down&R2)?0x2000u:0u);
     auto& d=out.pc_device;
     d.axes_94[0x0e]=axis_word(p.left_x);
     d.axes_94[0x0d]=std::int16_t(out.accelerator);
