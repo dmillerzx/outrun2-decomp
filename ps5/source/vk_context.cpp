@@ -161,7 +161,12 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         const float priority=1;VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queue.queueFamilyIndex=family_;queue.queueCount=1;queue.pQueuePriorities=&priority;
         VkPhysicalDeviceFeatures enabled{};enabled.fillModeNonSolid=features_.fillModeNonSolid;
+#if defined(__ANDROID__) || defined(ANDROID)
+        // Coarse boolean occlusion avoids disabling Adreno/Mali Early-Z & LRZ during races.
+        enabled.samplerAnisotropy=features_.samplerAnisotropy;enabled.occlusionQueryPrecise=VK_FALSE;
+#else
         enabled.samplerAnisotropy=features_.samplerAnisotropy;enabled.occlusionQueryPrecise=features_.occlusionQueryPrecise;
+#endif
         require(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&count,nullptr),"Enumerate device extensions");
         std::vector<VkExtensionProperties> advertised(count);
         require(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&count,advertised.data()),"Get device extensions");
@@ -359,13 +364,16 @@ void Context::start(){
     }
     for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);f.framebuffers.clear();active_={};f.retained.clear();f.retained_buffers.clear();
     for(auto& b:f.buffers)b->used=0;for(auto p:f.pools)require(vkResetDescriptorPool(device_,p,0),"Reset descriptors");
-    f.pool_index=f.descriptor_count=f.queries=0;
+    const unsigned prev_queries=f.queries;
+    f.pool_index=f.descriptor_count=f.queries=f.reset_queries=0;
     f.epoch=++recording_epoch_;last_uniforms_={};empty_uniform_={};last_descriptor_set_={};descriptor_sets_.clear();bindings_valid_=false;
     require(vkResetCommandPool(device_,f.pool,0),"Reset commands");
     command_=f.command;
     VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};info.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     require(vkBeginCommandBuffer(command_,&info),"Begin commands");recording_=true;
     if(f.timestamps){vkCmdResetQueryPool(command_,f.timestamps,0,2);vkCmdWriteTimestamp(command_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,f.timestamps,0);}
+    if(f.occlusion&&prev_queries){f.reset_queries=std::min(QueryCapacity,((prev_queries+255u)/256u)*256u);
+        vkCmdResetQueryPool(command_,f.occlusion,0,f.reset_queries);}
 }
 void Context::retire(Frame& f){
     if(!f.submitted)return;
@@ -730,12 +738,20 @@ void Context::begin_occlusion(){
     start();auto& f=frames_[frame_];
     if(f.queries==QueryCapacity)throw std::runtime_error("Vulkan per-submission draw limit exceeded");
     if(!pass_live_||query_live_)throw std::runtime_error("Invalid Vulkan occlusion begin");
-    // Reset only a block that will be used, outside the render pass. Ordinary
-    // native draws use no diagnostic queries and do not clear 32768 slots.
+    // Reset only a block that will be used, outside the render pass, if not already reset in start().
     constexpr unsigned ResetBatch=256;
-    if(f.queries%ResetBatch==0){const auto current=active_;end_pass();
-        vkCmdResetQueryPool(command_,f.occlusion,f.queries,ResetBatch);target(current);}
-    vkCmdBeginQuery(command_,f.occlusion,f.queries,features_.occlusionQueryPrecise?VK_QUERY_CONTROL_PRECISE_BIT:0);query_live_=true;
+    if(f.queries>=f.reset_queries){
+        const unsigned count=std::min(ResetBatch,QueryCapacity-f.queries);
+        const auto current=active_;end_pass();
+        vkCmdResetQueryPool(command_,f.occlusion,f.queries,count);target(current);
+        f.reset_queries=f.queries+count;
+    }
+#if defined(__ANDROID__) || defined(ANDROID)
+    vkCmdBeginQuery(command_,f.occlusion,f.queries,0);
+#else
+    vkCmdBeginQuery(command_,f.occlusion,f.queries,features_.occlusionQueryPrecise?VK_QUERY_CONTROL_PRECISE_BIT:0);
+#endif
+    query_live_=true;
 }
 unsigned Context::end_occlusion(){auto& f=frames_[frame_];vkCmdEndQuery(command_,f.occlusion,f.queries);query_live_=false;return f.queries++;}
 void Context::submit(){

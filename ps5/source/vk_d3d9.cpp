@@ -86,7 +86,18 @@ std::uint32_t VulkanD3D9Device::draw_indexed_primitive(std::uint32_t type,std::i
     std::uint32_t result;
     if(!count_only&&prepare_native(type,base,start,count)){
         note_dip_state(count);if(hash_draws)hash_draw(1,{type,std::uint32_t(base),min,vertices,start,count});result=0;
-    }else result=prepare_indexed(type,base,min,vertices,start,count);
+    }else{
+        if(!count_only){
+            static bool logged_fallback=false;
+            if(!logged_fallback){
+                logged_fallback=true;
+                auto* ib=object(indices);auto* decl=object(declaration);auto* vs=object(vertex_shader);
+                std::fprintf(stdout,"[vk-d3d9] prepare_native fallback to CPU prepare_indexed: count=%u ib=%d decl=%d vs=%d vs_kind=%u blobs=%zu uscaled=%d\n",
+                    count,ib!=nullptr,decl!=nullptr,vs!=nullptr,vs?vs->kind:0u,vs?vs->program.blobs.size():0zu,int(uscaled_supported_));
+            }
+        }
+        result=prepare_indexed(type,base,min,vertices,start,count);
+    }
     const auto prepared=sample_draw_times_?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};flush();
     if(sample_draw_times_){const auto recorded=std::chrono::steady_clock::now();
         vertex_prepare_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(prepared-begin).count();

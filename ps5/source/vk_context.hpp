@@ -157,7 +157,7 @@ private:
         std::vector<std::unique_ptr<Buffer>> buffers;
         std::vector<std::shared_ptr<Buffer>> retained_buffers;
         std::vector<VkDescriptorPool> pools; unsigned pool_index{},descriptor_count{};
-        VkQueryPool occlusion{},timestamps{}; unsigned queries{};
+        VkQueryPool occlusion{},timestamps{}; unsigned queries{},reset_queries{};
     };
     void retire(Frame&);
     std::array<Frame,FramesInFlight> frames_{}; unsigned frame_{};

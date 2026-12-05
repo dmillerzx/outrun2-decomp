@@ -2,6 +2,7 @@
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
@@ -411,7 +412,17 @@ static std::string android_show_startup_prompt(const std::string& title, const s
     return out;
 }
 
+// Onscreen touch controls (OutRunActivity.nativeSetTouch). Low 16 bits = rt::Pad* mask,
+// bit 62 = overlay visible (acts as a connected pad).
+static std::atomic<std::uint64_t> g_touch_state{0};
+constexpr std::uint64_t kTouchActiveBit = 1ull << 62;
+
 } // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetTouch(JNIEnv*, jclass, jlong mask) {
+    g_touch_state.store(static_cast<std::uint64_t>(mask), std::memory_order_relaxed);
+}
 
 extern "C" int SDL_main(int argc, char* argv[]) {
     (void)argc;
@@ -628,6 +639,13 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         if (held_keys) {
             p.connected = true;
             held |= held_keys;
+        }
+
+        // Onscreen touch overlay
+        const std::uint64_t touch = g_touch_state.load(std::memory_order_relaxed);
+        if (touch & kTouchActiveBit) {
+            p.connected = true;
+            held |= (touch & 0xFFFFull);
         }
 
         p.held = held;

@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -23,6 +24,10 @@ public class OutRunActivity extends SDLActivity {
     private static final int REQ_ALL_FILES_ACCESS = 4102;
 
     private static volatile OutRunActivity sInstance;
+    private TouchOverlay mTouchOverlay;
+
+    /** Pushes the onscreen-controls PadButton mask to native (see android/source/main.cpp). */
+    public static native void nativeSetTouch(long mask);
     private final Object mPromptLock = new Object();
     private volatile String mPromptResult = null;
     private volatile boolean mAwaitingSettingsReturn = false;
@@ -49,11 +54,49 @@ public class OutRunActivity extends SDLActivity {
         }
 
         applyImmersiveMode();
+        mTouchOverlay = TouchOverlay.attach(this);
+    }
+
+    /**
+     * Back (system back or a controller's Back button) opens the quit prompt; while the prompt is
+     * open, A/Enter = Yes and B/Back = No, and keys are not passed to the game. Holding the
+     * controller's Select for ~0.5s also opens it (a short tap stays View Change).
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        final TouchOverlay o = mTouchOverlay;
+        if (o != null) {
+            final int k = e.getKeyCode();
+            final boolean down = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0;
+            if (o.isQuitShowing()) {
+                if (down) {
+                    if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_DPAD_CENTER
+                            || k == KeyEvent.KEYCODE_ENTER) {
+                        o.confirmQuit();
+                    } else if (k == KeyEvent.KEYCODE_BUTTON_B || k == KeyEvent.KEYCODE_BACK) {
+                        o.hideQuit();
+                    }
+                }
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_BACK) {
+                if (down) o.showQuit();
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_BUTTON_SELECT && e.getAction() == KeyEvent.ACTION_DOWN
+                    && e.getRepeatCount() == 1) {
+                o.showQuit();
+            }
+        }
+        return super.dispatchKeyEvent(e);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (mTouchOverlay != null) {
+            mTouchOverlay.refreshVisibility();
+        }
         if (mAwaitingSettingsReturn) {
             mAwaitingSettingsReturn = false;
             finishPrompt("RETRY");
@@ -62,6 +105,10 @@ public class OutRunActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (mTouchOverlay != null) {
+            mTouchOverlay.detach();
+            mTouchOverlay = null;
+        }
         finishPrompt("EXIT");
         if (mActiveDialog != null && mActiveDialog.isShowing()) {
             try {
