@@ -1,4 +1,4 @@
-# 📱 OutRun 2006 Coast 2 Coast — Community Native Android Port
+# 📱 OutRun 2006 Coast 2 Coast — Community Android & Handheld Port
 
 <p align="center">
   <a href="https://github.com/dmillerzx/outrun2-decomp/releases/latest">
@@ -12,23 +12,23 @@
   <a href="https://github.com/dmillerzx/outrun2-decomp/issues">
     <img src="https://img.shields.io/github/issues/dmillerzx/outrun2-decomp?style=for-the-badge&color=orange" alt="GitHub Issues">
   </a>
+  <a href="https://github.com/dmillerzx/outrun2-decomp/releases">
+    <img src="https://img.shields.io/github/downloads/dmillerzx/outrun2-decomp/total?style=for-the-badge&color=teal" alt="Total Downloads">
+  </a>
+  <a href="https://github.com/dmillerzx/outrun2-decomp/actions/workflows/android.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/dmillerzx/outrun2-decomp/android.yml?style=for-the-badge&label=Android%20CI" alt="Android CI">
+  </a>
 </p>
 
 > [!NOTE]
-> **Native Android-Only Fork**: This repository is a community-driven fork maintained by [dmillerzx](https://github.com/dmillerzx) dedicated **exclusively to the native Android (`arm64-v8a`) handheld port** (verified on the Retroid Pocket 5 / Snapdragon 865 / Adreno 650).
+> **Native Android-Only Fork**: This repository is a community-driven fork maintained by [dmillerzx](https://github.com/dmillerzx) dedicated **exclusively to native Android (`arm64-v8a`) handheld releases** — actively maintained and verified on the **Retroid Pocket 5** (Qualcomm Snapdragon 865, Adreno 650, Android 13) and generic ARM64 handhelds.
 >
 > * **Android Releases Only**: We do **not** publish Windows, macOS, Switch, PS5, or Xbox releases from this repository. For other platforms and upstream decompilation work, visit [r4dius/outrun2-decomp](https://github.com/r4dius/outrun2-decomp).
-> * **Shared Vulkan Renderer & Handheld Optimizations**: Built on upstream's shared `src/render/vulkan/` backend with persistent pipeline caching (`OR2_PS5_VK_CACHE`), Adreno `UNORM*255` vertex fallback, TBDR occlusion & render-pass optimizations, `recreate_swapchain()` sleep/wake recovery, 60 Hz FIFO frame pacing, Xbox C2C force-feedback haptics, onscreen touch controls (auto-hidden when a physical gamepad is connected), and `WindowInsetsController` immersive mode.
 > * **Issue Reporting**: Please report Android-specific issues on [dmillerzx/outrun2-decomp/issues](https://github.com/dmillerzx/outrun2-decomp/issues) rather than upstream desktop/console trackers.
+> * **No Game Assets**: This repository and its releases contain **no game data or original executable**. You must provide your own legally obtained **OutRun 2006: Coast 2 Coast** PC (**Steam**) installation files.
 
----
-
-## Status
-
-All core modes (**OutRun**, **Heart Attack**, **Time Attack**, **OutRun2SP**, **Coast 2 Coast**, and **Online** community servers) run natively on Android (`arm64-v8a`) with upstream's integrated enhancements:
-- **Arcade (*OutRun 2 SP SDX*) & Visual Enhancements**: Optional Arcade textures, course/car models, car lighting, HUD artwork, sky glow, `OutRun2006Tweaks` HD texture pack support, selectable PlayStation / Xbox / Switch button icon packs, and custom FLAC / WAV music.
-- **Performance & Rendering**: Race-loop CPU reductions (traffic, course objects, render queue, culling), >60 FPS interpolated cars/camera (60 Hz logic), and FXAA / SMAA / CMAA2 / MSAA options.
-- **OutRun2006Tweaks Suite**: Integrated natively (`hi_def_characters`, `double_side_shading_fix`, `lens_flare_path_fix`, `right_bunki_anim_fix`, `sky_glow`, `car_base_shadow`, `particle_rendering_fix`, `screen_edge_cull_fix`, `anisotropic_filtering`, `z_precision_fix`, `pegasus_clop_fix`).
+> [!TIP]
+> **Save Data & Checksum Verification**: Save files, pipeline caches, and runtime logs live in `/sdcard/Android/data/org.outrun2.c2c/files/` (back up this folder before uninstalling if a signing key ever rotates). Every release includes a `.sha256` file (`sha256sum -c outrun2-c2c-android-*.apk.sha256`).
 
 <p align="center">
   <img src="docs/assets/icon.png" width="128" height="128" alt="OutRun 2006 Coast 2 Coast Icon" /><br>
@@ -42,18 +42,39 @@ All core modes (**OutRun**, **Heart Attack**, **Time Attack**, **OutRun2SP**, **
 
 ---
 
-## What You Need From Your Game
+### What Makes This Android Fork Different
 
-This repository holds code only and **contains no game data or original executable**.
+| Feature | Android Handheld Implementation |
+| :--- | :--- |
+| **Shared Vulkan Renderer & Adreno Fixes** | Built on upstream's shared `src/render/vulkan/` backend with persistent pipeline caching (`OR2_PS5_VK_CACHE`), Adreno `UNORM*255` vertex fallback, and TBDR occlusion & render-pass optimizations |
+| **Sleep/Wake & 60 Hz Frame Pacing** | `recreate_swapchain()` sleep/wake recovery prevents black screens after Android OLED sleep, paired with 60 Hz FIFO frame pacing and `WindowInsetsController` sticky immersive mode |
+| **Zero-Touch & SAF Folder Setup** | Auto-scans `<MicroSD>/ROMs/ports/outrun2006/`, `/sdcard/ROMs/ports/outrun2006/`, and `Android/data/org.outrun2.c2c/files/`, or lets you pick any folder via the in-app **Choose Folder** SAF prompt |
+| **On-Device Executable Verification** | Reads `OR2006C2C.EXE` on-device, verifies every range against SHA-256 hashes (`src/system/exe_image_ranges.inc`), and generates `OR2006C2C.cache` automatically on first launch |
+| **Handheld Controls, Touch & Haptics** | Xbox C2C force-feedback haptics, native `16:9` / `4:3` auto-aspect detection, procedural 3D Xbox ABXY badges, and onscreen touch controls (auto-hidden when a physical gamepad is connected) |
 
-- Copy your **OutRun 2006: Coast 2 Coast** PC (**Steam**) installation folder (`OR2006C2C.EXE`, `Media/`, `Cars/`, `Stage/`, `Scripts/`, `Sprite/`, etc.) onto your Android device into one of these auto-scanned paths, **or** place it anywhere on internal/SD storage and select it from the in-app **Choose Folder** prompt on first launch:
-  - `<MicroSD>/ROMs/ports/outrun2006/` *(recommended — any SD card UUID is detected automatically)*
-  - `/sdcard/ROMs/ports/outrun2006/`
-  - `/sdcard/Android/data/org.outrun2.c2c/files/` *(requires no special storage permission)*
-- On first launch, the port reads `OR2006C2C.EXE` on-device, verifies every range against SHA-256 hashes (`src/system/exe_image_ranges.inc`), and generates `OR2006C2C.cache` automatically.
-- Diagnostics are written to `/sdcard/Android/data/org.outrun2.c2c/files/outrun2006.log`.
+---
 
-### Handheld Controls, Touch Overlay & Obtainium
+### 🎮 Android Quick Start & Hardware Compatibility
+
+1. **Download**: Grab the latest `outrun2-c2c-android-*.apk` from [GitHub Releases](https://github.com/dmillerzx/outrun2-decomp/releases/latest).
+2. **Game Data Setup**: Copy your **OutRun 2006: Coast 2 Coast** PC (**Steam**) installation folder (`OR2006C2C.EXE`, `Media/`, `Cars/`, `Stage/`, `Scripts/`, `Sprite/`, etc.) to one of these auto-scanned paths, **or** place it anywhere on internal/MicroSD storage and select it via the in-app **Choose Folder** prompt on first launch:
+   - `<MicroSD>/ROMs/ports/outrun2006/` *(recommended — any SD card UUID is detected automatically)*
+   - `/sdcard/ROMs/ports/outrun2006/`
+   - `/sdcard/Android/data/org.outrun2.c2c/files/` *(requires no special storage permission)*
+3. **Diagnostic Logs**: Runtime and Vulkan diagnostics are written to `/sdcard/Android/data/org.outrun2.c2c/files/outrun2006.log`.
+4. **Verified Hardware**: Locked 60 FPS at native 1080p on **Retroid Pocket 5** (Snapdragon 865 / Adreno 650, Android 13) and compatible ARM64 Android 11–14 handhelds.
+5. **Obtainium Auto-Updates**: Add `https://github.com/dmillerzx/outrun2-decomp` in Obtainium with APK filter `outrun2-c2c-android-.*\.apk$` to receive automatic updates.
+
+---
+
+## Features
+
+- **All Core Modes**: **OutRun**, **Heart Attack**, **Time Attack**, **OutRun2SP**, **Coast 2 Coast**, and **Online** community servers run natively on Android (`arm64-v8a`).
+- **Arcade (*OutRun 2 SP SDX*) & Visual Enhancements**: Optional Arcade textures, course/car models, car lighting, HUD artwork, sky glow, `OutRun2006Tweaks` HD texture pack support, selectable PlayStation / Xbox / Switch button icon packs, and custom FLAC / WAV music.
+- **Performance & Anti-Aliasing**: Race-loop CPU reductions (traffic, course objects, render queue, culling), >60 FPS interpolated cars/camera (60 Hz logic), and FXAA / SMAA / CMAA2 / MSAA options.
+- **OutRun2006Tweaks Suite**: Integrated natively (`hi_def_characters`, `double_side_shading_fix`, `lens_flare_path_fix`, `right_bunki_anim_fix`, `sky_glow`, `car_base_shadow`, `particle_rendering_fix`, `screen_edge_cull_fix`, `anisotropic_filtering`, `z_precision_fix`, `pegasus_clop_fix`).
+
+### Handheld Controls & Touch Overlay
 
 | Input | Action |
 | :--- | :--- |
@@ -64,4 +85,8 @@ This repository holds code only and **contains no game data or original executab
 | **Start (`+`) / Select (`-`)** | Pause / View Change (hold Select or press Back for Quit prompt) |
 | **Touchscreen** | Onscreen steering, pedals, gear shift, and menu swipe/tap (auto-hides when a physical gamepad is connected) |
 
-- **Obtainium**: Add `https://github.com/dmillerzx/outrun2-decomp` in Obtainium with APK filter `outrun2-c2c-android-.*\.apk$` to receive automatic updates.
+---
+
+## Upstream Project & Credits
+
+This Android port is based on **[r4dius/outrun2-decomp](https://github.com/r4dius/outrun2-decomp)**. Upstream decompilation, shared Vulkan renderer architecture, and `OutRun2006Tweaks` integration belong to the upstream contributors and original Sumo Digital / Sega AM2 release.
