@@ -404,6 +404,28 @@ VkDisplayModePropertiesKHR select_display_mode(const std::vector<VkDisplayModePr
     if(!best)throw std::runtime_error("No valid native display mode");
     return *best;
 }
+struct PendingClear {
+    bool valid{};
+    Target target{};
+    unsigned mask{};
+    std::uint32_t argb{};
+    float depth{1.f};
+    unsigned stencil{};
+};
+static std::vector<PendingClear>& pending_clears_for(const Context* ctx){
+    static std::mutex m;
+    static std::unordered_map<const Context*,std::vector<PendingClear>> map;
+    std::lock_guard<std::mutex> g(m);
+    return map[ctx];
+}
+static bool same_target_desc(const Target& a,const Target& b){
+    return a.colour==b.colour&&a.depth==b.depth&&a.face==b.face&&a.level==b.level&&a.motion==b.motion;
+}
+static void ensure_pass_for_draw(Context* ctx,bool pass_live,bool allow_parallel){
+    if(pass_live)return;
+    auto& pcs=pending_clears_for(ctx);
+    if(!pcs.empty()){const auto t=pcs.back().target;ctx->target(t,allow_parallel);}
+}
 #include "vk_recording.inc"
 #if defined(__ANDROID__) || defined(ANDROID)
 void set_android_window(void* window) { g_android_window = window; }
@@ -675,7 +697,7 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         // Native PS5 recording overlaps the game thread; other platforms
         // opt in explicitly. Zero keeps the serial diagnostic reference.
         unsigned worker_count=0;
-#ifdef OR2_PS5_PAYLOAD
+#if defined(OR2_PS5_PAYLOAD) || defined(OR2_ANDROID)
         if(native_display)worker_count=2;
 #endif
         if(const char* value=vulkan::env("VK_RECORD_WORKERS"))worker_count=unsigned(std::min(4ul,std::strtoul(value,nullptr,10)));
@@ -823,7 +845,9 @@ void Context::start_recording(){
         // The GPU (or the swap chain's vertical sync behind it) holding the CPU: waiting, not CPU work.
         const auto waited=std::chrono::steady_clock::now();
         require(vkWaitForFences(device_,1,&f.fence,VK_TRUE,std::numeric_limits<std::uint64_t>::max()),"Wait Vulkan frame");
-        window_wait_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-waited).count());
+        const auto wait_delta=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-waited).count());
+        window_wait_ns+=wait_delta;
+        fence_wait_ns+=wait_delta;
         retire(f);
     }
     for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);f.framebuffers.clear();active_={};f.retained.clear();f.retained_buffers.clear();
@@ -886,10 +910,10 @@ void Context::remove_retire_listener(unsigned id){
 // Raw users (compositor/FXAA/tests) may alter bindings without going through
 // bind_draw. Invalidate before returning the command buffer to those callers.
 VkCommandBuffer Context::commands(){
-    start();if(pass_live_&&pass_parallel_)target(active_,false);bindings_valid_=false;return command_;
+    start();ensure_pass_for_draw(this,pass_live_,false);if(pass_live_&&pass_parallel_)target(active_,false);bindings_valid_=false;return command_;
 }
 VkCommandBuffer Context::bind_draw(const DrawBindings& next){
-    start();if(pass_live_&&pass_parallel_)target(active_,false);
+    start();ensure_pass_for_draw(this,pass_live_,false);if(pass_live_&&pass_parallel_)target(active_,false);
     record_bindings(command_,pipeline_layout_,next,last_bindings_,bindings_valid_,state_commands,state_commands_saved);return command_;
 }
 void Context::end_pass(){
@@ -898,6 +922,17 @@ void Context::end_pass(){
 }
 void Context::transition_image(const Texture& t,VkImageLayout layout){
     if(!t)return;start();
+    if(layout!=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL&&layout!=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL){
+        auto& pcs=pending_clears_for(this);
+        for(std::size_t i=0;i<pcs.size();){
+            const auto& pt=pcs[i].target;
+            if(pt.colour==t||pt.depth==t||pt.motion==t||pt.linear_depth==t||pt.reactive==t){
+                const auto prev=pt;
+                target(prev,false);
+                i=0;
+            }else ++i;
+        }
+    }
     if(t->retained_by!=this||t->retained_epoch!=recording_epoch_){
         frames_[frame_].retained.push_back(t);t->retained_by=this;t->retained_epoch=recording_epoch_;
     }
@@ -905,11 +940,31 @@ void Context::transition_image(const Texture& t,VkImageLayout layout){
     end_pass();VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.oldLayout=t->layout;barrier.newLayout=layout;barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     barrier.image=t->image;barrier.subresourceRange={t->aspect,0,t->levels,0,t->layers};
-    const bool undefined=t->layout==VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.srcAccessMask=undefined?0:VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
-    vkCmdPipelineBarrier(command_,undefined?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&barrier);t->layout=layout;
+    auto stage_access=[](VkImageLayout l,bool src,VkPipelineStageFlags& stage,VkAccessFlags& access){
+        switch(l){
+        case VK_IMAGE_LAYOUT_UNDEFINED:
+            stage=src?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;access=0;break;
+        case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_TRANSFER_BIT;access=VK_ACCESS_TRANSFER_WRITE_BIT;break;
+        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_TRANSFER_BIT;access=VK_ACCESS_TRANSFER_READ_BIT;break;
+        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;access=VK_ACCESS_SHADER_READ_BIT;break;
+        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;access=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;break;
+        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+            stage=VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            access=VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;break;
+        case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+            stage=VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;access=0;break;
+        default:
+            stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;access=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;break;
+        }
+    };
+    VkPipelineStageFlags src_stage{},dst_stage{};
+    stage_access(t->layout,true,src_stage,barrier.srcAccessMask);
+    stage_access(layout,false,dst_stage,barrier.dstAccessMask);
+    vkCmdPipelineBarrier(command_,src_stage,dst_stage,0,0,nullptr,0,nullptr,1,&barrier);t->layout=layout;
 }
 Slice Context::allocate(const void* data,std::size_t size,VkDeviceSize alignment){
     start();alignment=std::max(alignment,properties_.limits.minUniformBufferOffsetAlignment);
@@ -963,41 +1018,84 @@ bool Context::fsr_supported()const{
         if((properties.optimalTilingFeatures&required)!=required)return false;
     }return true;
 }
-VkRenderPass Context::render_pass(VkFormat format,unsigned samples,bool depth,bool temporal,VkFormat temporal_depth){
-    const std::array<unsigned,5> key{unsigned(format),samples,unsigned(depth),unsigned(temporal),unsigned(temporal_depth)};
+VkRenderPass Context::render_pass(VkFormat format,unsigned samples,bool depth,bool temporal,VkFormat temporal_depth,unsigned clear_mask){
+    const std::array<unsigned,6> key{unsigned(format),samples,unsigned(depth),unsigned(temporal),unsigned(temporal_depth),clear_mask};
     if(auto it=passes_.find(key);it!=passes_.end())return it->second;
     VkAttachmentDescription attachments[5]{};
     const VkFormat formats[]{format,depth_format_,VK_FORMAT_R32G32_SFLOAT,temporal_depth,VK_FORMAT_R8_UNORM};
     for(unsigned i=0;i<5;++i){auto& a=attachments[i];a.format=formats[i];a.samples=VkSampleCountFlagBits(samples);
-        a.loadOp=a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;a.storeOp=a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
+        a.loadOp=(i==0&&(clear_mask&1u))||(i==1&&(clear_mask&2u))||(i>=2&&(clear_mask&1u))?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
+        a.stencilLoadOp=(i==1&&(clear_mask&4u))?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
+        a.storeOp=a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
         a.initialLayout=a.finalLayout=i==1?VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;}
     VkAttachmentReference colours[]{{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},{2,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},{3,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},{4,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
     VkAttachmentReference z{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};subpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount=temporal?4:1;subpass.pColorAttachments=colours;if(depth)subpass.pDepthStencilAttachment=&z;
     VkSubpassDependency dependencies[2]{};dependencies[0].srcSubpass=VK_SUBPASS_EXTERNAL;dependencies[0].dstSubpass=0;dependencies[1].srcSubpass=0;dependencies[1].dstSubpass=VK_SUBPASS_EXTERNAL;
-    for(auto& d:dependencies){d.srcStageMask=d.dstStageMask=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;d.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;d.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;}
+    for(auto& d:dependencies){
+        d.srcStageMask=d.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        d.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        d.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    }
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};info.attachmentCount=temporal?5:depth?2:1;info.pAttachments=attachments;
     info.subpassCount=1;info.pSubpasses=&subpass;info.dependencyCount=2;info.pDependencies=dependencies;
     VkRenderPass result{};require(vkCreateRenderPass(device_,&info,nullptr,&result),"Create render pass");passes_[key]=result;return result;
 }
 void Context::target(const Target& target,bool allow_parallel){
     if(!target.colour)throw std::runtime_error("Missing Vulkan colour target");start();
-    if(pass_live_&&target.colour==active_.colour&&target.depth==active_.depth&&target.face==active_.face&&target.level==active_.level&&target.motion==active_.motion&&(!pass_parallel_||allow_parallel))return;
+    if(pass_live_&&same_target_desc(target,active_)&&(!pass_parallel_||allow_parallel))return;
+    unsigned clear_mask=0;
+    std::uint32_t argb=0; float depth=1.f; unsigned stencil_value=0;
+    {
+        auto& pcs=pending_clears_for(this);
+        for(auto it=pcs.begin();it!=pcs.end();++it){
+            if(same_target_desc(it->target,target)){
+                clear_mask=it->mask; argb=it->argb; depth=it->depth; stencil_value=it->stencil;
+                pcs.erase(it);
+                break;
+            }
+        }
+    }
     end_pass();transition(target.colour,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);transition(target.depth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     const auto w=std::max(1u,target.colour->width>>target.level),h=std::max(1u,target.colour->height>>target.level);
     if(target.depth&&(target.depth->width!=w||target.depth->height!=h||target.depth->samples!=target.colour->samples))throw std::runtime_error("Vulkan depth/colour target mismatch");
     if(target.motion){for(const auto& image:{target.motion,target.linear_depth,target.reactive}){
         if(!image||image->width!=w||image->height!=h||image->samples!=VK_SAMPLE_COUNT_1_BIT)throw std::runtime_error("FSR attachment mismatch");transition(image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);}}
-    active_=target;active_pass_=render_pass(target.colour->format,unsigned(target.colour->samples),bool(target.depth),bool(target.motion),target.linear_depth?target.linear_depth->format:VK_FORMAT_R32_SFLOAT);
+    active_=target;active_pass_=render_pass(target.colour->format,unsigned(target.colour->samples),bool(target.depth),bool(target.motion),target.linear_depth?target.linear_depth->format:VK_FORMAT_R32_SFLOAT,clear_mask);
     VkImageView views[]{target.colour->attachment(target.face,target.level),target.depth?target.depth->attachment():VK_NULL_HANDLE,target.motion?target.motion->attachment():VK_NULL_HANDLE,target.linear_depth?target.linear_depth->attachment():VK_NULL_HANDLE,target.reactive?target.reactive->attachment():VK_NULL_HANDLE};
     VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};framebuffer.renderPass=active_pass_;framebuffer.attachmentCount=target.motion?5:target.depth?2:1;framebuffer.pAttachments=views;framebuffer.width=w;framebuffer.height=h;framebuffer.layers=1;
     VkFramebuffer result{};require(vkCreateFramebuffer(device_,&framebuffer,nullptr,&result),"Create framebuffer");frames_[frame_].framebuffers.push_back(result);
-    VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};info.renderPass=active_pass_;info.framebuffer=result;info.renderArea.extent={w,h};active_framebuffer_=result;
+    VkClearValue clear_values[5]{};
+    clear_values[0].color={{float((argb>>16)&255)/255,float((argb>>8)&255)/255,float(argb&255)/255,float(argb>>24)/255}};
+    clear_values[1].depthStencil={depth,stencil_value&255};
+    clear_values[2].color={{0.f,0.f,0.f,0.f}};
+    clear_values[3].color={{depth,depth,0.f,0.f}};
+    clear_values[4].color={{0.f,0.f,0.f,0.f}};
+    VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};info.renderPass=active_pass_;info.framebuffer=result;info.renderArea.extent={w,h};
+    if(clear_mask){info.clearValueCount=target.motion?5u:target.depth?2u:1u;info.pClearValues=clear_values;}
+    active_framebuffer_=result;
     pass_parallel_=bool(recording_workers_)&&allow_parallel&&!query_live_;
     vkCmdBeginRenderPass(command_,&info,pass_parallel_?VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS:VK_SUBPASS_CONTENTS_INLINE);pass_live_=true;++render_passes_started;
 }
 void Context::clear(const Target& target,unsigned flags,std::uint32_t argb,float depth,unsigned stencil_value){
+    if(!target.colour)throw std::runtime_error("Missing Vulkan colour target");start();
+    const bool same_target=pass_live_&&same_target_desc(target,active_);
+    const unsigned clear_mask=flags&(target.depth?7u:1u);
+    if(!same_target&&clear_mask){
+        auto& pcs=pending_clears_for(this);
+        for(auto& pc:pcs){
+            if(same_target_desc(pc.target,target)){
+                pc.mask|=clear_mask;
+                if(clear_mask&1u)pc.argb=argb;
+                if(clear_mask&2u)pc.depth=depth;
+                if(clear_mask&4u)pc.stencil=stencil_value;
+                return;
+            }
+        }
+        pcs.push_back({true,target,clear_mask,argb,depth,stencil_value});
+        return;
+    }
     this->target(target);VkClearAttachment a[5]{};unsigned count=0;
     if(flags&1){a[count].aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;auto& c=a[count++].clearValue.color.float32;
         c[0]=float((argb>>16)&255)/255;c[1]=float((argb>>8)&255)/255;c[2]=float(argb&255)/255;c[3]=float(argb>>24)/255;}
@@ -1525,7 +1623,9 @@ void Context::begin_occlusion(){
 }
 unsigned Context::end_occlusion(){auto& f=frames_[frame_];vkCmdEndQuery(command_,f.occlusion,f.queries);query_live_=false;return f.queries++;}
 void Context::submit(){
-    if(!recording_)return;end_pass();auto& f=frames_[frame_];
+    if(!recording_)return;
+    {auto& pcs=pending_clears_for(this);while(!pcs.empty()){const auto prev=pcs.front().target;target(prev,false);}}
+    end_pass();auto& f=frames_[frame_];
     if(f.timestamps)vkCmdWriteTimestamp(command_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,f.timestamps,1);
 #ifdef OR2_PS5_PAYLOAD
     static unsigned submissions=0;++submissions;const bool trace=submissions<=4||trace_submission_;trace_submission_=false;
@@ -1551,9 +1651,9 @@ void Context::submit(){
         else require(presented,"Present Vulkan frame");
 #elif defined(__ANDROID__) || defined(ANDROID)
         const VkResult pres_res=vkQueuePresentKHR(queue_,&p);
-        if(pres_res==VK_ERROR_OUT_OF_DATE_KHR||pres_res==VK_SUBOPTIMAL_KHR||pres_res==VK_ERROR_SURFACE_LOST_KHR){
-            recreate_swapchain();
-        }else if(pres_res!=VK_SUCCESS){
+        if(pres_res==VK_ERROR_OUT_OF_DATE_KHR||pres_res==VK_ERROR_SURFACE_LOST_KHR){
+            swapchain_stale_=true;
+        }else if(pres_res!=VK_SUCCESS&&pres_res!=VK_SUBOPTIMAL_KHR){
             require(pres_res,"Present Vulkan frame");
         }
 #else
@@ -1730,13 +1830,30 @@ void Context::setup_display(unsigned width,unsigned height){
     rendered_.resize(swap_images_.size());for(auto& s:rendered_)require(vkCreateSemaphore(device_,&semaphore,nullptr,&s),"Create present semaphore");
 #endif
 }
-void Context::recreate_swapchain(){
 #if defined(__ANDROID__) || defined(ANDROID)
+void Context::release_android_surface(){
     if(device_==VK_NULL_HANDLE)return;
-    vkDeviceWaitIdle(device_);
+    finish();
+    for(unsigned k=0;k<FramesInFlight;++k){auto& f=frames_[k];
+        retire(f);for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);f.framebuffers.clear();}
     for(auto s:rendered_)if(s!=VK_NULL_HANDLE)vkDestroySemaphore(device_,s,nullptr);
     rendered_.clear();
     swap_images_.clear();
+    if(swapchain_!=VK_NULL_HANDLE){vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;}
+    if(surface_!=VK_NULL_HANDLE){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;}
+    acquired_live_=false;swapchain_stale_=false;
+}
+#endif
+void Context::recreate_swapchain(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    if(device_==VK_NULL_HANDLE||android_paused_)return;
+    vkDeviceWaitIdle(device_);
+    for(unsigned k=0;k<FramesInFlight;++k){auto& f=frames_[k];
+        if(k!=frame_||!recording_){retire(f);for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);f.framebuffers.clear();}}
+    for(auto s:rendered_)if(s!=VK_NULL_HANDLE)vkDestroySemaphore(device_,s,nullptr);
+    rendered_.clear();
+    swap_images_.clear();
+    swapchain_stale_=false;
     VkSurfaceCapabilitiesKHR caps{};
     VkResult cap_res=(surface_!=VK_NULL_HANDLE)?vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_,surface_,&caps):VK_ERROR_SURFACE_LOST_KHR;
     if(cap_res==VK_ERROR_SURFACE_LOST_KHR||surface_==VK_NULL_HANDLE){
@@ -1752,8 +1869,11 @@ void Context::recreate_swapchain(){
     if(w==0xFFFFFFFFu||w==0||h==0){
         int dw=int(display_width_),dh=int(display_height_);
         if(g_android_window)SDL_Vulkan_GetDrawableSize(static_cast<SDL_Window*>(g_android_window),&dw,&dh);
-        w=unsigned(std::max(1,dw));h=unsigned(std::max(1,dh));
+        if(dw<=0||dh<=0)return;
+        w=unsigned(dw);h=unsigned(dh);
     }
+    w=std::clamp(w,std::max(1u,caps.minImageExtent.width),std::max(1u,caps.maxImageExtent.width));
+    h=std::clamp(h,std::max(1u,caps.minImageExtent.height),std::max(1u,caps.maxImageExtent.height));
     display_width_=w;display_height_=h;
     unsigned count=0;
     if(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_,surface_,&count,nullptr)!=VK_SUCCESS||count==0)return;
@@ -1866,12 +1986,14 @@ Texture Context::display_target(){
             require(result,"Acquire window image");
         }
 #elif defined(__ANDROID__) || defined(ANDROID)
-        if(swapchain_==VK_NULL_HANDLE)recreate_swapchain();
+        if(android_paused_)return host_display_;
+        if(swapchain_==VK_NULL_HANDLE||swapchain_stale_)recreate_swapchain();
         if(swapchain_==VK_NULL_HANDLE||swap_images_.empty())return host_display_;
         for(int attempt=0;attempt<2;++attempt){
+            const auto acq_begin=std::chrono::steady_clock::now();
             const VkResult acq_res=vkAcquireNextImageKHR(device_,swapchain_,std::numeric_limits<std::uint64_t>::max(),frames_[frame_].acquired,VK_NULL_HANDLE,&swap_index_);
-            if(acq_res==VK_SUCCESS)break;
-            if(acq_res==VK_SUBOPTIMAL_KHR){recreate_swapchain();if(swap_images_.empty())return host_display_;continue;}
+            acquire_wait_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-acq_begin).count());
+            if(acq_res==VK_SUCCESS||acq_res==VK_SUBOPTIMAL_KHR)break;
             if(acq_res==VK_ERROR_OUT_OF_DATE_KHR||acq_res==VK_ERROR_SURFACE_LOST_KHR){
                 recreate_swapchain();
                 if(swapchain_==VK_NULL_HANDLE||swap_images_.empty())return host_display_;
@@ -1912,7 +2034,7 @@ void Context::present(){
     }
     window_wait_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin).count());
 #else
-    if(native_)transition(display_target(),VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    if(native_&&acquired_live_)transition(swap_images_[swap_index_],VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     submit();
 #endif
     // Checkpoint once per 120 displayed frames, outside command recording.

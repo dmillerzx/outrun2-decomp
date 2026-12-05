@@ -37,7 +37,7 @@ bool VulkanDisplay::open(unsigned w,unsigned h,std::string& error){
         context_=std::make_unique<Context>(output_width,output_height,native);width_=w;height_=h;return true;
     }catch(const std::exception& e){OR2_PORT_FAULT();error=e.what();return false;}
 }
-void VulkanDisplay::clear(){output_=context_->display_target();context_->clear({output_,{}},1,0xff000000,1,0);}
+void VulkanDisplay::clear(){output_=context_->display_target();clear_pending_=static_cast<bool>(output_);}
 Texture VulkanDisplay::upload(const void* key,const std::uint8_t* rgba,unsigned w,unsigned h,bool update){
     if(!rgba||!w||!h)throw std::runtime_error("Invalid Vulkan display image");
     auto& t=images_[key];const bool fresh=!t||t->width!=w||t->height!=h;
@@ -53,14 +53,16 @@ Texture VulkanDisplay::texels(const void* key,platform::MeshPreviewTextureFormat
     if(rgba.size()!=std::size_t(w)*h*4)throw std::runtime_error("Vulkan display DDS size mismatch");return upload(key,rgba.data(),w,h,false);
 }
 void VulkanDisplay::draw(const std::array<platform::MeshPreviewVertex,4>& q,const Texture& image,bool blend){
-    if(!output_)throw std::runtime_error("Clear Vulkan display before drawing");
+    if(!output_)return;
     float vertices[6][8];const unsigned order[]{0,1,2,2,3,0};
     for(unsigned k=0;k<6;++k){const auto& v=q[order[k]];vertices[k][0]=v.position[0];vertices[k][1]=v.position[1];
         for(unsigned c=0;c<4;++c)vertices[k][2+c]=v.color[c];vertices[k][6]=v.uv[0];vertices[k][7]=v.uv[1];}
     std::array<Texture,12> textures{};textures[0]=image;std::array<VkSampler,12> samplers{};
     std::array<std::uint32_t,14> sampler{};sampler[1]=sampler[2]=sampler[3]=3;sampler[5]=sampler[6]=2;
     samplers[0]=context_->sampler(sampler,image->levels);const auto descriptors=context_->descriptors({},textures,samplers);
-    const auto vertex=context_->allocate(vertices,sizeof vertices);context_->target({output_,{}});
+    const auto vertex=context_->allocate(vertices,sizeof vertices);
+    if(clear_pending_){clear_pending_=false;context_->clear({output_,{}},1,0xff000000,1,0);}
+    else context_->target({output_,{}});
     PipelineState p{};p.layout=1;p.format=output_->format;p.render[RS_CULLMODE]=CULL_NONE;p.render[RS_COLORWRITEENABLE]=15;
     p.render[RS_ALPHABLENDENABLE]=blend;p.render[RS_SRCBLEND]=5;p.render[RS_DESTBLEND]=6;p.render[RS_BLENDOP]=1;
     p.render[RS_SEPARATEALPHABLENDENABLE]=1;p.render[RS_SRCBLENDALPHA]=2;p.render[RS_DESTBLENDALPHA]=6;p.render[RS_BLENDOPALPHA]=1;
@@ -85,6 +87,8 @@ void VulkanDisplay::rgba(const void* key,const std::uint8_t* rgba,unsigned w,uns
 void VulkanDisplay::pc_frame(const Texture& texture,int x,int y,int w,int h){rectangle(texture,x,y,w,h,false);}
 bool VulkanDisplay::present(std::string& error){
     try{
+        if(!output_){context_->submit();return true;}
+        if(clear_pending_){clear_pending_=false;context_->clear({output_,{}},1,0xff000000,1,0);}
 #ifdef OR2_VK_TEST_HOOKS
         // Development captures may use either off-screen rendering or the real
         // window/present path. Never read back an acquired swapchain directly:

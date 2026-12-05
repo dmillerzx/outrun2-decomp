@@ -146,6 +146,7 @@ void Context::flush_recorded_draws(){
 }
 void Context::record_draw(const DrawBindings& bindings,bool indexed,unsigned count,unsigned first,std::int32_t base){
     start();
+    ensure_pass_for_draw(this,pass_live_,true);
     if(!pass_live_)throw std::runtime_error("Draw without render pass");
     if(pass_parallel_){auto& packet=recording_workers_->append(frame_,recording_epoch_,active_pass_,active_framebuffer_);
         packet.kind=indexed?RecordingWorkers::Command::Indexed:RecordingWorkers::Command::Draw;

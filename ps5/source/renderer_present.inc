@@ -5,7 +5,8 @@ namespace {
 // or at their width on an output that wide. The diagnostic payload's SDL display
 // has no video rows (no backend): its frame stays 1280x720.
 enhancements::FrameLayout frame_shape(RendererImpl& r){
-    const auto l=enhancements::frame_layout(r.video_width,r.video_height,g_widescreen,enhancements::output_aspect(),FramebufferWidth,FramebufferHeight);
+    const float display_aspect=(r.display&&r.display->output_aspect()>0.f)?r.display->output_aspect():enhancements::output_aspect();
+    const auto l=enhancements::frame_layout(r.video_width,r.video_height,g_widescreen,display_aspect,FramebufferWidth,FramebufferHeight);
 #ifdef OR2_PS5_VULKAN
     if(l.frame_width!=g_frame_width){g_frame_width=l.frame_width;r.display->set_frame(g_frame_width,FramebufferHeight);}
 #endif
@@ -131,7 +132,10 @@ bool finish_frame(RendererImpl& r,bool rasterize,std::chrono::steady_clock::time
             }
         }
 #endif
+        const auto clear_begin=std::chrono::steady_clock::now();
         display.clear();
+        const auto clear_end=std::chrono::steady_clock::now();
+        const auto layout=frame_shape(r);
         if(layers&&r.start_loading_visible){
             const auto index=r.loading_scene_index+r.loading_scene_offset;
             if(index>=r.frontend.scenes.size())throw std::runtime_error("loading scene index outside bank");
@@ -147,7 +151,6 @@ bool finish_frame(RendererImpl& r,bool rasterize,std::chrono::steady_clock::time
             r.stats.loading_animation_frame=r.loading_frame++;++r.stats.loading_animation_updates;
         }else{
             const auto& pc=*r.device;
-            const auto layout=frame_shape(r);
 #ifdef OR2_PS5_VULKAN
             display.pc_frame(pc.back_texture(),layout.x,layout.y,layout.width,layout.height);
 #else
@@ -168,6 +171,9 @@ bool finish_frame(RendererImpl& r,bool rasterize,std::chrono::steady_clock::time
             }
         }
         const auto swap_begin=std::chrono::steady_clock::now();
+        static std::uint64_t clear_sum=0,draw_sum=0;
+        clear_sum+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(clear_end-clear_begin).count());
+        draw_sum+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(swap_begin-clear_end).count());
         if(!display.present(r.last_error))return false;
         const auto swap_end=std::chrono::steady_clock::now();
         std::uint64_t present_ns;
@@ -187,7 +193,7 @@ bool finish_frame(RendererImpl& r,bool rasterize,std::chrono::steady_clock::time
                 std::fprintf(stdout,"[ps5-relay] packets=%.1f bytes=%.0f waits=%.2f wait=%.3fms draws=%.1f per frame\n",double(s.packets)/120,double(s.bytes)/120,
                     double(s.waits)/120,double(s.wait_ns)/120e6,double(draws-relay_draws)/120);relay_draws=draws;}}
 #endif
-#if defined(OR2_PS5_VULKAN) && defined(OR2_PS5_PAYLOAD)
+#if defined(OR2_PS5_VULKAN) && (defined(OR2_PS5_PAYLOAD) || defined(OR2_ANDROID))
         // One bounded report per 120 frames; never emit/flush logs per draw.
         struct Timings {std::uint64_t record{},compose{},swap{},frames{},draws{};};
         static Timings timings;
@@ -213,6 +219,18 @@ bool finish_frame(RendererImpl& r,bool rasterize,std::chrono::steady_clock::time
             static std::uint64_t state_commands=0,state_saved=0,index_hits=0,index_scans=0,sets=0,sets_reused=0;
             static std::uint64_t history_allocations=0,history_reuses=0;
             const auto& vk=r.display->context();
+            static std::uint64_t prev_passes=0,prev_fence_wait=0,prev_acquire_wait=0;
+            std::fprintf(stdout,"[ps5-vk-gpu] gpu=%.3fms passes=%.1f fence-wait=%.3fms acquire-wait=%.3fms clear=%.3fms draw=%.3fms\n",
+                double(r.device->gpu_nanoseconds())/1e6,
+                double(vk.render_passes_started-prev_passes)/120,
+                double(vk.fence_wait_ns-prev_fence_wait)/120e6,
+                double(vk.acquire_wait_ns-prev_acquire_wait)/120e6,
+                double(clear_sum)/120e6,
+                double(draw_sum)/120e6);
+            clear_sum=0;draw_sum=0;
+            prev_passes=vk.render_passes_started;
+            prev_fence_wait=vk.fence_wait_ns;
+            prev_acquire_wait=vk.acquire_wait_ns;
             std::fprintf(stdout,"[ps5-vk-cache] states=%.1f skipped=%.1f index-hits=%.1f scanned=%.1f descriptors=%.1f reused=%.1f history-new=%.1f history-reused=%.1f\n",
                 double(vk.state_commands-state_commands)/120,double(vk.state_commands_saved-state_saved)/120,
                 double(r.device->index_range_hits-index_hits)/120,double(r.device->index_scan_count-index_scans)/120,

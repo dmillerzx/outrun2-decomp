@@ -66,7 +66,14 @@ Resolution render_size(const Resolution& output,const VideoSettings& s){
     return {output.width,even(output.width/ratio)};
 }
 FrameLayout frame_layout(std::uint32_t bw,std::uint32_t bh,bool widescreen,float output_aspect,std::uint32_t fw,std::uint32_t fh){
-    if(!widescreen){const std::uint32_t w=fh*4u/3u;return {fw,std::int32_t((fw-w)/2u),0,std::int32_t(w),std::int32_t(fh)};}
+    if(!widescreen){
+        const std::uint32_t w=fh*4u/3u;
+        if(output_aspect>0.f&&output_aspect<16.f/9.f*0.99f){
+            const std::uint32_t frame_w=std::max(w,even(double(fh)*output_aspect));
+            return {frame_w,std::int32_t((frame_w-w)/2u),0,std::int32_t(w),std::int32_t(fh)};
+        }
+        return {fw,std::int32_t((fw-w)/2u),0,std::int32_t(w),std::int32_t(fh)};
+    }
     // Narrower than 16:9 (16:10): the frame takes the picture's width, so a 16:10 screen shows it
     // whole and a 16:9 one between bars at the sides (the frame keeps its shape on the output).
     if(bw&&bh&&std::uint64_t(bw)*9u*51u<std::uint64_t(bh)*16u*50u){

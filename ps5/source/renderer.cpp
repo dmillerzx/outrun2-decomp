@@ -557,7 +557,17 @@ void ps5_renderer_shutdown(Ps5Renderer& renderer){
     if(r&&r->device)std::fprintf(stdout,"[vk-pipeline] built outside the warm-ups: %u\n",r->device->late_pipelines());
 #endif
     delete r;renderer.impl=nullptr;
-}void ps5_renderer_set_pc_sprites(Ps5Renderer&,bool on){g_pc_sprites=on;}
+}
+#if defined(__ANDROID__) || defined(ANDROID)
+void ps5_renderer_android_set_paused(Ps5Renderer& renderer,bool paused){
+    auto* r=static_cast<RendererImpl*>(renderer.impl);
+    if(!r||!r->display)return;
+    renderer_settle(r);
+    r->display->context().set_android_paused(paused);
+    if(paused)r->display->context().release_android_surface();
+}
+#endif
+void ps5_renderer_set_pc_sprites(Ps5Renderer&,bool on){g_pc_sprites=on;}
 void ps5_renderer_set_pc_text(Ps5Renderer&,bool on){g_pc_text=on;}
 bool ps5_renderer_attach_frontend_sprites(Ps5Renderer& renderer,platform::FrontendSprites& sprites){
     auto* r=static_cast<RendererImpl*>(renderer.impl);

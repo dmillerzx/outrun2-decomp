@@ -324,6 +324,7 @@ int main(){
         v.widescreen=true;v.wide=en::WideAspect::R16x9;check(en::render_size({854,480},v)==en::Resolution{854,480},"16:9 unchanged");
         auto same=[](en::FrameLayout l,std::uint32_t fw,int x,int y,int w,int h){return l.frame_width==fw&&l.x==x&&l.y==y&&l.width==w&&l.height==h;};
         check(same(en::frame_layout(1440,1080,false,tv,1280,720),1280,160,0,960,720),"4:3 frame");
+        check(same(en::frame_layout(1200,900,false,4.f/3.f,1920,1080),1440,0,0,1440,1080),"4:3 frame on 4:3 output");
         check(same(en::frame_layout(1920,1080,true,tv,1280,720),1280,0,0,1280,720)&&same(en::frame_layout(0,0,true,tv,1280,720),1280,0,0,1280,720),"16:9 frame");
         check(same(en::frame_layout(1920,810,true,tv,1280,720),1280,0,90,1280,540),"21:9 letterboxed");
         check(same(en::frame_layout(1920,540,true,tv,1280,720),1280,0,180,1280,360),"32:9 letterboxed");

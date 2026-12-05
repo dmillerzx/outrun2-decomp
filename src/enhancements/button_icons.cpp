@@ -76,7 +76,7 @@ bool parse_button_icons(const std::string& value,int& out){
 ButtonFamily button_family_default(){
 #if defined(OR2_PS4)||defined(OR2_PS5)
     return ButtonFamily::PlayStation;
-#elif defined(OR2_XBOX)
+#elif defined(OR2_XBOX) || defined(OR2_ANDROID) || defined(__ANDROID__)
     return ButtonFamily::Xbox;
 #elif defined(__SWITCH__)
     return ButtonFamily::Switch;

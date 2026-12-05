@@ -15,6 +15,7 @@ add_compile_definitions(
     OR2_HAVE_VORBIS=1
     OR2_VULKAN=1
     OR2_PS5_VULKAN=1
+    OR2_PS5_RELAY=1
     OR2_ENHANCEMENTS=1
 )
 
@@ -54,6 +55,7 @@ set(OR2_PLATFORM_GLUE
     "${OR2_ROOT}/src/render/vulkan/vk_context.cpp"
     "${OR2_ROOT}/src/render/vulkan/vk_d3d9.cpp"
     "${OR2_ROOT}/src/render/vulkan/vk_display.cpp"
+    "${OR2_ROOT}/src/render/d3d9_relay.cpp"
     "${OR2_ROOT}/ps5/source/sdl_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/source/stb_vorbis.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/source/main.cpp"

@@ -1457,7 +1457,11 @@ void input_sample(void* user,pf::NativeInputState& out){
     out.raw_buttons_down=down;
     if(s.runtime)enhancements::boot_logos_frame(*s.runtime,down);   // skip_logos: a new press skips the boot logo on screen
     if(s.runtime)enhancements::vibration_tick(s.runtime->mode_state.current==16u);   // vibration: off outside the driving race (pause, race end)
+#if !defined(OR2_ANDROID)
     if(s.runtime)enhancements::hud_toggle_frame(s.runtime->mode_state.current==16u,hud_key,(pad.held&PadLeft)!=0u,s.runtime->mode_state.current==18u);   // hud_toggle: F10 / the pad's D-pad left
+#else
+    if(s.runtime)enhancements::hud_toggle_frame(s.runtime->mode_state.current==16u,hud_key,false,s.runtime->mode_state.current==18u);
+#endif
     if(static const bool trace=std::getenv("OR2_HUD_TRACE")!=nullptr;trace&&s.runtime&&(s.input_samples%60u)==0u)   // Port diagnostic: the HUD toggle
         std::fprintf(stderr,"[hud] frame %u mode %u left %d alpha %.2f\n",s.input_samples,s.runtime->mode_state.current,int((pad.held&PadLeft)!=0u),enhancements::hud_alpha());
     if constexpr(pf::gameplay_diag::Built){if(enhancements::gameplay_debug_take_info_toggle()&&s.platform_keys)s.platform_keys(0,PadMinus);}
@@ -1513,11 +1517,13 @@ void input_sample(void* user,pf::NativeInputState& out){
     auto controller_held=separate_keyboard?pad_held:held;
     auto controller_down=separate_keyboard?pad_down:down;
     // While driving, the D-pad's horizontal directions belong to HUD toggle
-    // and its free counterpart. Keyboard steering and menu navigation stay available.
+    // and its free counterpart on desktop/console; on Android keep D-pad steering active.
+#if !defined(OR2_ANDROID)
     if(driving){
         const auto reserved=(PadLeft|PadRight)&~(separate_keyboard?0u:keyboard);
         controller_held&=~reserved;controller_down&=~reserved;
     }
+#endif
     if(s.map_input)s.map_input(controller_held,controller_down,pad,out);
     else map_pad(s,out,controller_held,controller_down,pad.left,pad.right);
 #if defined(OR2_HOST_HOOKS)

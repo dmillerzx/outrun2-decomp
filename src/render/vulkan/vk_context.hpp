@@ -189,6 +189,7 @@ public:
     static void set_recording_batch(unsigned draws);
     std::uint64_t state_commands{},state_commands_saved{};
     std::uint64_t render_passes_started{};   // Includes empty passes: catalogue preparation must emit none.
+    std::uint64_t fence_wait_ns{},acquire_wait_ns{};
     void finish();
     void trace_next_submission(){trace_submission_=true;}
     std::vector<std::uint8_t> readback(const Texture&,unsigned face=0,unsigned level=0);
@@ -199,6 +200,10 @@ public:
     void scale_region(const Texture& source,const Texture& destination,const float region[4]);
     Texture display_target();
     void present();
+#if defined(__ANDROID__) || defined(ANDROID)
+    void release_android_surface();
+    void set_android_paused(bool paused){android_paused_=paused;}
+#endif
     VkPipelineLayout pipeline_layout()const{return pipeline_layout_;}
     VkDevice device()const{return device_;}
     VkInstance instance()const{return instance_;}
@@ -250,7 +255,7 @@ public:
 private:
     unsigned memory_type(unsigned bits,VkMemoryPropertyFlags flags);
     std::unique_ptr<Buffer> buffer(VkDeviceSize size,VkBufferUsageFlags usage);
-    VkRenderPass render_pass(VkFormat,unsigned samples,bool depth,bool temporal=false,VkFormat temporal_depth=VK_FORMAT_R32_SFLOAT);
+    VkRenderPass render_pass(VkFormat,unsigned samples,bool depth,bool temporal=false,VkFormat temporal_depth=VK_FORMAT_R32_SFLOAT,unsigned clear_mask=0);
     VkDescriptorPool descriptor_pool();
     void start(){if(!recording_)start_recording();}
     void start_recording();void transition_image(const Texture&,VkImageLayout);void retain_buffer(const std::shared_ptr<Buffer>&);
@@ -326,7 +331,7 @@ private:
     DrawBindings last_bindings_{};bool bindings_valid_{};
     bool trace_submission_{};
     VkDescriptorSetLayout descriptor_layout_{}; VkPipelineLayout pipeline_layout_{};
-    std::map<std::array<unsigned,5>,VkRenderPass> passes_;
+    std::map<std::array<unsigned,6>,VkRenderPass> passes_;
     std::unordered_map<PipelineState,VkPipeline,PipelineStateHash> pipelines_;
     // R103: the catalogue warm-up's pipelines created on pipeline threads (pipeline(state, true)): each job holds its
     // create info copied whole; pipeline() of that state takes it (made here if not begun, else waited for).
@@ -360,6 +365,9 @@ private:
     // Window builds: recreate the swapchain before the next acquire (resized
     // window, or the surface reported out of date / suboptimal).
     bool swapchain_stale_{}; int drawable_w_{},drawable_h_{};
+#if defined(__ANDROID__) || defined(ANDROID)
+    bool android_paused_{};
+#endif
     unsigned display_width_{},display_height_{};
 };
 }

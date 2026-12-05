@@ -13,14 +13,19 @@ body:
     id: android_version
     attributes:
       label: Android Version & Release Tag
-      placeholder: e.g. Android 13, release v1.0.6-preview
+      placeholder: e.g. Android 13, release v1.1.1
     validations:
       required: true
   - type: input
     id: gpu_driver
     attributes:
       label: GPU Driver (if applicable)
-      placeholder: e.g. Stock Adreno, Mesa Turnip v24.3.0, or N/A (OpenGL ES)
+      placeholder: e.g. Stock Adreno, Mali, or Mesa Turnip (Vulkan)
+  - type: input
+    id: display_settings
+    attributes:
+      label: Screen Aspect & Display Settings (optional)
+      placeholder: e.g. 16:9 or 4:3 screen, 1080p, AA Off
   - type: textarea
     id: description
     attributes:
@@ -31,6 +36,6 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logcat / Crash Output (optional)
-      description: Paste relevant adb logcat lines if available.
+      label: App Log / Crash Output (optional)
+      description: Attach or paste `Android/data/org.outrun2.c2c/files/outrun2006.log` (or `adb logcat` lines) if available.
       render: shell

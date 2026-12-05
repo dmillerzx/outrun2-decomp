@@ -11,6 +11,7 @@ public:
     // wider than 16:9 for the 21:9 / 32:9 screens (enhancements/video.hpp).
     void set_frame(unsigned width,unsigned height){width_=width;height_=height;}
     void clear();
+    bool has_target()const{return static_cast<bool>(output_);}
     vulkan::Texture texels(const void*,platform::MeshPreviewTextureFormat,unsigned,unsigned,const std::vector<std::uint8_t>&);
     void quad(const std::array<platform::MeshPreviewVertex,4>&,const vulkan::Texture&,unsigned,unsigned);
     void rgba(const void*,const std::uint8_t*,unsigned,unsigned,int,int,int,int);
@@ -25,6 +26,7 @@ private:
     std::unique_ptr<vulkan::Context> context_;
     std::map<const void*,vulkan::Texture> images_;
     vulkan::Texture output_; unsigned width_{},height_{};
+    bool clear_pending_{};
     VkFormat warmed_format_{VK_FORMAT_UNDEFINED};   // both composition pipelines built for this output format
 };
 }

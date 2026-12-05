@@ -179,6 +179,9 @@ public:
     bool set_movie_frame(const std::uint8_t* rgba, std::uint32_t w, std::uint32_t h) override { return outrun::ps5_runtime::ps5_renderer_set_movie_frame(r_, rgba, w, h); }
     bool set_pc_scene(std::function<void()> scene) override { return outrun::ps5_runtime::ps5_renderer_set_pc_scene(r_, std::move(scene)); }
     bool draw() override {
+        if (g_android_paused_.load(std::memory_order_acquire)) {
+            return true;
+        }
         host_.widescreen = outrun::ps5_runtime::g_widescreen;
         // Enforce 60.0 Hz frame pacing (16.666 ms per frame) to prevent game logic fast-forward
         using clock = std::chrono::steady_clock;
@@ -187,7 +190,9 @@ public:
         if (now < target_time) {
             std::this_thread::sleep_for(target_time - now);
         }
-        target_time = std::max(clock::now(), target_time + std::chrono::nanoseconds(16666667));
+        // Pace slightly ahead of 60 Hz (16.5 ms) so VK_PRESENT_MODE_FIFO_KHR vsync
+        // locks cleanly at 60.0 FPS without missing a refresh due to sleep jitter.
+        target_time = std::max(clock::now(), target_time + std::chrono::nanoseconds(16500000));
 
         auto result = outrun::ps5_runtime::ps5_renderer_draw(r_);
         if (!result) {
@@ -222,12 +227,14 @@ public:
     void scene_to_frame() override { outrun::ps5_runtime::ps5_renderer_scene_to_frame(r_); }
     void cycle_pc_diagnostic() override {}
     void disable_pc_specialised_shaders() override {}
+    static std::atomic<bool> g_android_paused_;
 private:
     outrun::ps5_runtime::Ps5Renderer& r_;
     [[maybe_unused]] rt::GameHost& host_;
     outrun::platform::NativeRuntimeContext& context_;
     unsigned draw_count_{0};
 };
+std::atomic<bool> AndroidPresenter::g_android_paused_{false};
 
 class AndroidAudioOutput final : public rt::AudioOutput {
 public:
@@ -515,8 +522,72 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     };
 
     static std::uint64_t last_held = 0;
-    diag.read_pad = [&controller] {
+    outrun::ps5_runtime::Ps5Renderer* active_renderer = nullptr;
+    diag.read_pad = [&controller, &active_renderer] {
+        static std::uint64_t held_keys = 0;
+        static std::uint64_t tap_keys = 0;
+        auto map_scancode = [](SDL_Scancode sc) -> std::uint64_t {
+            if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_SPACE) return rt::PadPlus;
+            if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_BACKSPACE) return rt::PadMinus;
+            if (sc == SDL_SCANCODE_Z || sc == SDL_SCANCODE_C) return rt::PadA;
+            if (sc == SDL_SCANCODE_X || sc == SDL_SCANCODE_V) return rt::PadB;
+            if (sc == SDL_SCANCODE_A) return rt::PadX;
+            if (sc == SDL_SCANCODE_S) return rt::PadY;
+            if (sc == SDL_SCANCODE_UP || sc == SDL_SCANCODE_W) return rt::PadUp;
+            if (sc == SDL_SCANCODE_DOWN) return rt::PadDown;
+            if (sc == SDL_SCANCODE_LEFT) return rt::PadLeft;
+            if (sc == SDL_SCANCODE_RIGHT) return rt::PadRight;
+            if (sc == SDL_SCANCODE_Q || sc == SDL_SCANCODE_LSHIFT) return rt::PadL;
+            if (sc == SDL_SCANCODE_E || sc == SDL_SCANCODE_RSHIFT) return rt::PadR;
+            return 0;
+        };
+        auto process_events = [&]() {
+            SDL_Event ev;
+            while (SDL_PollEvent(&ev)) {
+                if (ev.type == SDL_APP_WILLENTERBACKGROUND || ev.type == SDL_APP_DIDENTERBACKGROUND) {
+                    if (!AndroidPresenter::g_android_paused_.exchange(true, std::memory_order_acq_rel)) {
+                        LOGI("App entering background: suspending Vulkan surface and haptics");
+                        trigger_android_haptics(0.0f, 0.0f, true);
+                        if (active_renderer) {
+                            outrun::ps5_runtime::ps5_renderer_android_set_paused(*active_renderer, true);
+                        }
+                    }
+                } else if (ev.type == SDL_APP_WILLENTERFOREGROUND || ev.type == SDL_APP_DIDENTERFOREGROUND) {
+                    if (AndroidPresenter::g_android_paused_.exchange(false, std::memory_order_acq_rel)) {
+                        LOGI("App entering foreground: resuming Vulkan surface");
+                        if (active_renderer) {
+                            outrun::ps5_runtime::ps5_renderer_android_set_paused(*active_renderer, false);
+                        }
+                    }
+                } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
+                    SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller);
+                    if (joy && SDL_JoystickInstanceID(joy) == ev.cdevice.which) {
+                        LOGI("GameController disconnected (instance=%d)", ev.cdevice.which);
+                        trigger_android_haptics(0.0f, 0.0f, true);
+                        if (s_active_haptic) {
+                            SDL_HapticClose(s_active_haptic);
+                            s_active_haptic = nullptr;
+                        }
+                        SDL_GameControllerClose(controller);
+                        controller = nullptr;
+                        s_active_controller = nullptr;
+                    }
+                } else if (ev.type == SDL_KEYDOWN) {
+                    const auto bit = map_scancode(ev.key.keysym.scancode);
+                    held_keys |= bit;
+                    tap_keys |= bit;
+                } else if (ev.type == SDL_KEYUP) {
+                    held_keys &= ~map_scancode(ev.key.keysym.scancode);
+                }
+            }
+        };
         SDL_PumpEvents();
+        process_events();
+        while (AndroidPresenter::g_android_paused_.load(std::memory_order_acquire)) {
+            SDL_Delay(20);
+            SDL_PumpEvents();
+            process_events();
+        }
         rt::PadSnapshot p{};
 
         // Dynamic controller re-detection if disconnected or initialized late
@@ -548,16 +619,20 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         if (controller) {
             p.connected = true;
 
-            // Stick reading with Hall Effect deadzone (Law 8: 10% deadband standard)
-            auto apply_deadzone = [](int16_t v, int16_t deadzone) -> int16_t {
-                if (std::abs(v) < deadzone) return 0;
-                return v;
+            // Stick reading with Hall Effect deadzone + smooth rescaled response curve
+            auto apply_stick_curve = [](int16_t v, int16_t deadzone) -> int16_t {
+                const int32_t av = std::abs(int32_t(v));
+                if (av < deadzone) return 0;
+                const float norm = std::min(1.0f, float(av - deadzone) / float(32767 - deadzone));
+                const float curved = norm * (0.55f + 0.45f * norm * norm);
+                const int32_t mag = std::clamp(int32_t(std::lround(curved * 32767.0f)), 0, 32767);
+                return int16_t(v < 0 ? -mag : mag);
             };
             constexpr int16_t kDeadzone10Pct = 3276;
-            p.left.x = apply_deadzone(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX), kDeadzone10Pct);
-            p.left.y = apply_deadzone(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY), kDeadzone10Pct);
-            p.right.x = apply_deadzone(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), kDeadzone10Pct);
-            p.right.y = apply_deadzone(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), kDeadzone10Pct);
+            p.left.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX), kDeadzone10Pct);
+            p.left.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY), kDeadzone10Pct);
+            p.right.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), kDeadzone10Pct);
+            p.right.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), kDeadzone10Pct);
 
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) held |= rt::PadA;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) held |= rt::PadB;
@@ -571,6 +646,13 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) held |= rt::PadDown;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) held |= rt::PadLeft;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) held |= rt::PadRight;
+            if (SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller)) {
+                const Uint8 hat = SDL_JoystickGetHat(joy, 0);
+                if (hat & SDL_HAT_UP) held |= rt::PadUp;
+                if (hat & SDL_HAT_DOWN) held |= rt::PadDown;
+                if (hat & SDL_HAT_LEFT) held |= rt::PadLeft;
+                if (hat & SDL_HAT_RIGHT) held |= rt::PadRight;
+            }
 
             // Analog triggers with full pedal check fix (FixFullPedalChecks: 100% saturation)
             int16_t trig_l = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
@@ -579,47 +661,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             if (trig_r > 8000) held |= rt::PadZR;
         }
 
-        // Keyboard, synthetic ADB keyevent, and controller hot-plug handling
-        static std::uint64_t held_keys = 0;
-        auto map_scancode = [](SDL_Scancode sc) -> std::uint64_t {
-            if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_SPACE) return rt::PadPlus;
-            if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_BACKSPACE) return rt::PadMinus;
-            if (sc == SDL_SCANCODE_Z || sc == SDL_SCANCODE_C) return rt::PadA;
-            if (sc == SDL_SCANCODE_X || sc == SDL_SCANCODE_V) return rt::PadB;
-            if (sc == SDL_SCANCODE_A) return rt::PadX;
-            if (sc == SDL_SCANCODE_S) return rt::PadY;
-            if (sc == SDL_SCANCODE_UP || sc == SDL_SCANCODE_W) return rt::PadUp;
-            if (sc == SDL_SCANCODE_DOWN) return rt::PadDown;
-            if (sc == SDL_SCANCODE_LEFT) return rt::PadLeft;
-            if (sc == SDL_SCANCODE_RIGHT) return rt::PadRight;
-            if (sc == SDL_SCANCODE_Q || sc == SDL_SCANCODE_LSHIFT) return rt::PadL;
-            if (sc == SDL_SCANCODE_E || sc == SDL_SCANCODE_RSHIFT) return rt::PadR;
-            return 0;
-        };
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
-                SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller);
-                if (joy && SDL_JoystickInstanceID(joy) == ev.cdevice.which) {
-                    LOGI("GameController disconnected (instance=%d)", ev.cdevice.which);
-                    trigger_android_haptics(0.0f, 0.0f, true);
-                    if (s_active_haptic) {
-                        SDL_HapticClose(s_active_haptic);
-                        s_active_haptic = nullptr;
-                    }
-                    SDL_GameControllerClose(controller);
-                    controller = nullptr;
-                    s_active_controller = nullptr;
-                }
-            } else if (ev.type == SDL_KEYDOWN) {
-                held_keys |= map_scancode(ev.key.keysym.scancode);
-            } else if (ev.type == SDL_KEYUP) {
-                held_keys &= ~map_scancode(ev.key.keysym.scancode);
-            }
-        }
-        if (held_keys) {
+        const std::uint64_t key_bits = held_keys | tap_keys;
+        tap_keys = 0;
+        if (key_bits) {
             p.connected = true;
-            held |= held_keys;
+            held |= key_bits;
         }
 
         // Onscreen touch overlay
@@ -774,6 +820,15 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 std::fclose(opt_f);
             }
             outrun::enhancements::GpuVideoBackend video(options_path, video_start);
+            video.set_output_aspect(device_aspect);
+            {
+                outrun::enhancements::VideoSettings default_video{};
+                default_video.widescreen = default_widescreen;
+                default_video.resolution = outrun::enhancements::resolution_at(1080, default_widescreen);
+                default_video.antialiasing = outrun::enhancements::Antialiasing::Off;
+                default_video.frame_rate = 60;
+                video.set_default_settings(default_video);
+            }
 
             outrun::ps5_runtime::Ps5Renderer renderer{};
             std::string renderer_error;
@@ -787,11 +842,12 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 }
                 break;
             }
+            active_renderer = &renderer;
 
             video.attach([&renderer](std::uint32_t w, std::uint32_t h, bool wide, unsigned msaa, bool fxaa) {
                 outrun::ps5_runtime::ps5_renderer_set_video(renderer, w, h, wide, msaa, fxaa);
             });
-            outrun::enhancements::set_video_backend(&video);
+            outrun::enhancements::set_video_backend(&video, "android");
             diag.widescreen = video.current().widescreen;
 
             if (!rt::bind_frontend_timing(context.event_function36.frontend_sprites, data) ||
@@ -848,6 +904,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                  rc, int(diag.render_failed), int(diag.audio_open), diag.movie_error.c_str(), diag.music_error.c_str());
 
             rt::close_frontend(diag, context, fe);
+            active_renderer = nullptr;
             outrun::enhancements::set_video_backend(nullptr);
             outrun::ps5_runtime::ps5_renderer_shutdown(renderer);
             break;

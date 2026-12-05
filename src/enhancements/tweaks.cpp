@@ -36,6 +36,11 @@ constexpr bool OnVita=true;
 #else
 constexpr bool OnVita=false;
 #endif
+#ifdef OR2_ANDROID
+constexpr bool OnAndroid=true;
+#else
+constexpr bool OnAndroid=false;
+#endif
 constexpr bool Light=OnSwitch||OnVita;   // the handhelds' lighter defaults
 std::atomic<bool> g_course_geometry_fixes{true};
 std::atomic<bool> g_course_texture_fixes{false};
@@ -46,7 +51,7 @@ const void* g_rendering_models_owner{}; // main-thread model commit owner
 struct Entry {const char* key;bool on;};
 // The defaults (also written to options.ini by tweaks_write_missing).
 std::array<Entry,std::size_t(Tweak::Count)> defaults(){
-    return {{{"screen_edge_cull_fix",!OnVita},{"skip_logos",true},{"protect_login_data",true},{"lens_flare_path_fix",true},{"sky_glow",!OnVita},{"car_base_shadow",true},{"particle_rendering_fix",true},{"double_side_shading_fix",true},{"hi_def_characters",!OnVita},{"restore_jp_clarissa",true},{"vibration",true},{"file_load_slice_fix",true},{"pegasus_clop_fix",true},{"right_bunki_anim_fix",true},{"z_precision_fix",true},{"stable_draw_sort",true},{"steering_curve_bypass",true},{"random_highway_anim_sets",true},{"music_wav",true},{"disable_stage_culling",false},{"disable_vehicle_lods",false},{"menu_selection_wrap",false},{"fireworks_fix",true},{"hud_toggle",true},{"tv_camera",false},{"extra_views",false},{"custom_view",true},{"cd_switcher",true},{"sun_flare",!OnVita},{"xbox_lighting",!OnVita},{"allow_horn",true},{"smooth_view_blend",true},{"psp_stage_pack",false},{"arcade_textures",!OnVita},{"arcade_models",!OnVita},{"render_worker",false},{"look_around",true},{"show_outrun_miles",true},{"disable_countdown_timer",false},{"c2c_manual_default",false},{"hide_online_text",true},{"cd_switcher_title",true},{"cd_switcher_shuffle",false},{"holly_course_2",true},{"upnp",true},{"server_notifications",true},{"online_chat",true},{"unlock_all_cars",false},{"unlock_all_courses",false},{"log_file",false},{"car_lighting_pc",OnVita},{"water_mipmaps",true},{"scenery_behind_fix",true},{"arcade_hud",OnSwitch},{"water_backdrop_fix",true},{"course_geometry_fixes",true},{"course_texture_fixes",false},{"traffic_shadows",OnSwitch||!Light},{"reflection_freeze_fix",true}}};
+    return {{{"screen_edge_cull_fix",!OnVita},{"skip_logos",true},{"protect_login_data",true},{"lens_flare_path_fix",true},{"sky_glow",!OnVita},{"car_base_shadow",true},{"particle_rendering_fix",true},{"double_side_shading_fix",true},{"hi_def_characters",!OnVita},{"restore_jp_clarissa",true},{"vibration",true},{"file_load_slice_fix",true},{"pegasus_clop_fix",true},{"right_bunki_anim_fix",true},{"z_precision_fix",true},{"stable_draw_sort",true},{"steering_curve_bypass",!OnAndroid},{"random_highway_anim_sets",true},{"music_wav",true},{"disable_stage_culling",false},{"disable_vehicle_lods",false},{"menu_selection_wrap",false},{"fireworks_fix",true},{"hud_toggle",true},{"tv_camera",false},{"extra_views",false},{"custom_view",true},{"cd_switcher",true},{"sun_flare",!OnVita},{"xbox_lighting",!OnVita},{"allow_horn",true},{"smooth_view_blend",true},{"psp_stage_pack",false},{"arcade_textures",!OnVita},{"arcade_models",!OnVita},{"render_worker",false},{"look_around",true},{"show_outrun_miles",true},{"disable_countdown_timer",false},{"c2c_manual_default",false},{"hide_online_text",true},{"cd_switcher_title",true},{"cd_switcher_shuffle",false},{"holly_course_2",true},{"upnp",true},{"server_notifications",true},{"online_chat",true},{"unlock_all_cars",false},{"unlock_all_courses",false},{"log_file",false},{"car_lighting_pc",OnVita},{"water_mipmaps",true},{"scenery_behind_fix",true},{"arcade_hud",OnSwitch},{"water_backdrop_fix",true},{"course_geometry_fixes",true},{"course_texture_fixes",false},{"traffic_shadows",OnSwitch||!Light},{"reflection_freeze_fix",true}}};
 }
 std::array<Entry,std::size_t(Tweak::Count)>& table(){static auto t=defaults();return t;}
 std::string trim(std::string s){
@@ -60,7 +65,7 @@ bool parse_bool(const std::string& v,bool& out){
 float g_shadow_scale=1.f;
 bool g_sky_glow_fast=false;   // sky_glow=fast
 bool g_countdown_hidden=false;   // disable_countdown_timer=hide
-constexpr GlowQuality DefaultGlowQuality=OnSwitch?GlowQuality::Medium:GlowQuality::High;   // Switch: Medium (user 2026-12-01)
+constexpr GlowQuality DefaultGlowQuality=(OnSwitch||OnAndroid)?GlowQuality::Medium:GlowQuality::High;   // Switch/Android: Medium
 GlowQuality g_glow_quality=DefaultGlowQuality;
 bool parse_glow_quality(const std::string& value,GlowQuality& quality){
     const auto v=trim(value);
@@ -92,15 +97,15 @@ bool parse_strength(const std::string& value,unsigned& out){
 }
 constexpr unsigned DefaultVibrationStrength=100;
 unsigned g_vibration_strength=DefaultVibrationStrength;
-constexpr unsigned DefaultAnisotropy=OnVita?0u:OnSwitch?4u:16u;   // the consoles' GPU: a lighter default
+constexpr unsigned DefaultAnisotropy=OnVita?0u:(OnSwitch||OnAndroid)?4u:16u;   // handhelds: lighter default
 unsigned g_anisotropy=DefaultAnisotropy;
 constexpr const char* AnisotropyKey="anisotropic_filtering";
 constexpr const char* ReflectionSizeKey="reflection_resolution";
 constexpr const char* ReflectionRateKey="reflection_update_rate";
 // CAR REFLECTIONS defaults (user 2026-11-30): Max (512, every face) on the desktops and PS5, Medium (256, 2 faces a
 // frame) on the Switch; the Vita keeps the PC's 128 with one face a frame.
-constexpr unsigned DefaultReflectionSize=OnVita?0u:OnSwitch?256u:512u;
-constexpr float DefaultReflectionRate=OnVita?1.f/6.f:OnSwitch?2.f/6.f:1.f;   // Vita: one face a frame
+constexpr unsigned DefaultReflectionSize=OnVita?0u:(OnSwitch||OnAndroid)?256u:512u;
+constexpr float DefaultReflectionRate=OnVita?1.f/6.f:(OnSwitch||OnAndroid)?2.f/6.f:1.f;   // Vita: one face a frame
 unsigned g_reflection_size=DefaultReflectionSize;float g_reflection_rate=DefaultReflectionRate;
 bool g_reflection_size_changed=false;   // REFLECTION SIZE: the cube is made again (tweak_reflection_size_take_change)
 float g_reflection_pending=0.f;
@@ -111,7 +116,7 @@ float g_steering_dead_zone=0.1f;   // < 0: off (the PC's)
 constexpr const char* VibrationStrengthKey="vibration_strength";
 constexpr const char* DrawDistanceKey="draw_distance";
 constexpr const char* TrafficShadowDistanceKey="traffic_shadow_distance";
-constexpr unsigned DefaultTrafficShadowDistance=OnSwitch?120u:90u;   // Switch: High (user, 2026-12-01)
+constexpr unsigned DefaultTrafficShadowDistance=OnSwitch?120u:OnAndroid?60u:90u;   // Switch: High, Android: Low
 unsigned g_traffic_shadow_distance=DefaultTrafficShadowDistance;
 bool parse_traffic_shadow_distance(const std::string& value,unsigned& distance){
     const auto v=trim(value);

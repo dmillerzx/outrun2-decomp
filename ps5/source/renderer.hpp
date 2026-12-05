@@ -117,5 +117,8 @@ std::string ps5_renderer_pc_error(const Ps5Renderer& renderer);
 bool ps5_renderer_draw(Ps5Renderer& renderer);
 Ps5RendererStats ps5_renderer_stats(const Ps5Renderer& renderer);
 void ps5_renderer_shutdown(Ps5Renderer& renderer);
+#if defined(__ANDROID__) || defined(ANDROID)
+void ps5_renderer_android_set_paused(Ps5Renderer& renderer,bool paused);
+#endif
 
 } // namespace outrun::ps5_runtime
