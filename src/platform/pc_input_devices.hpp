@@ -26,6 +26,7 @@ struct PcDirectInputPad {
 };
 inline constexpr unsigned PcPadRightTriggerAxis=5,PcPadLeftTriggerAxis=6;
 inline constexpr std::int32_t pc_pad_trigger_axis(unsigned pressure){return std::int32_t(pressure*32767u/255u);}
+void native_pc_input_set_pad_name(const char*);
 void native_pc_input_set_pad(NativeRuntimeContext&,const PcDirectInputPad&);
 // 403DE0 (41779B, after the D3D device): DirectInput8Create, EnumDevices
 // (game controllers -> 403EF0), then the keyboard. Runs once.

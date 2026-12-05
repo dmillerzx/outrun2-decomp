@@ -172,8 +172,13 @@ bool append_start_loading(platform::FrontendPreviewPack& frontend,
 }
 // ---- frontend quads, shared by the deko3d renderer and the host_nro
 // compositor (same vertices on both) ----
+#if defined(OR2_ANDROID)
+constexpr std::uint32_t FramebufferWidth=1920u;
+constexpr std::uint32_t FramebufferHeight=1080u;
+#else
 constexpr std::uint32_t FramebufferWidth=1280u;
 constexpr std::uint32_t FramebufferHeight=720u;
+#endif
 // The composed frame's width at FramebufferHeight: 1280 for 16:9 (the 4:3 PC
 // frame is centred in it), wider for the 21:9 / 32:9 screens (present_frame,
 // enhancements/video.hpp). The frontend quads keep their 4:3 shape in it.

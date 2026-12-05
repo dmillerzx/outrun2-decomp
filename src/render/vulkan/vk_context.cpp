@@ -44,6 +44,10 @@ extern "C" int sceSystemServiceHideSplashScreen(void);
 #endif
 #include <windows.h>
 #endif
+#if defined(__ANDROID__) || defined(ANDROID)
+#include <SDL.h>
+#include <SDL_vulkan.h>
+#endif
 
 namespace outrun::render::vulkan {
 using namespace platform::d3d9;
@@ -77,6 +81,9 @@ void copy_stats_frame(){
         platform::race_load_guard().frame.load(std::memory_order_relaxed),s.frames,ring,ring_n,uniform,uniform_n,texture,texture_n,whole,whole_n,ahead,ahead_n);
     std::fflush(stdout);s.frames=0;
 }
+#if defined(__ANDROID__) || defined(ANDROID)
+static void* g_android_window = nullptr;
+#endif
 constexpr unsigned QueryCapacity=32768, SetsPerPool=1024;
 PipelineState arcade_glow_pipeline(VkFormat format){
     PipelineState p{};
@@ -398,6 +405,9 @@ VkDisplayModePropertiesKHR select_display_mode(const std::vector<VkDisplayModePr
     return *best;
 }
 #include "vk_recording.inc"
+#if defined(__ANDROID__) || defined(ANDROID)
+void set_android_window(void* window) { g_android_window = window; }
+#endif
 Context::Context(unsigned width,unsigned height,bool native_display):native_(native_display){
     try{
         load_global();
@@ -406,6 +416,14 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         if(native_){
 #ifdef OR2_PS5_PAYLOAD
             extensions={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_DISPLAY_EXTENSION_NAME};
+#elif defined(__ANDROID__) || defined(ANDROID)
+            if(!g_android_window)throw std::runtime_error("Android SDL_Window not set before Vulkan Context creation");
+            unsigned sdl_ext_count=0;
+            if(!SDL_Vulkan_GetInstanceExtensions(static_cast<SDL_Window*>(g_android_window),&sdl_ext_count,nullptr))
+                throw std::runtime_error(std::string("SDL_Vulkan_GetInstanceExtensions failed: ")+SDL_GetError());
+            extensions.resize(sdl_ext_count);
+            if(!SDL_Vulkan_GetInstanceExtensions(static_cast<SDL_Window*>(g_android_window),&sdl_ext_count,extensions.data()))
+                throw std::runtime_error(std::string("SDL_Vulkan_GetInstanceExtensions failed: ")+SDL_GetError());
 #elif defined(OR2_VK_WINDOW)
             // The window system's surface extensions, as the port names them.
             if(!window_set)throw std::runtime_error("No game window for the Vulkan surface");
@@ -467,7 +485,12 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         enabled.shaderStorageImageExtendedFormats=features_.shaderStorageImageExtendedFormats;
         enabled.shaderStorageImageReadWithoutFormat=features_.shaderStorageImageReadWithoutFormat;
         enabled.shaderStorageImageWriteWithoutFormat=features_.shaderStorageImageWriteWithoutFormat;
+#if defined(__ANDROID__) || defined(ANDROID)
+        // Coarse boolean occlusion avoids disabling Adreno/Mali Early-Z & LRZ during races.
+        enabled.samplerAnisotropy=features_.samplerAnisotropy;enabled.occlusionQueryPrecise=VK_FALSE;
+#else
         enabled.samplerAnisotropy=features_.samplerAnisotropy;enabled.occlusionQueryPrecise=features_.occlusionQueryPrecise;
+#endif
         require(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&count,nullptr),"Enumerate device extensions");
         std::vector<VkExtensionProperties> advertised(count);
         require(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&count,advertised.data()),"Get device extensions");
@@ -813,7 +836,8 @@ void Context::start_recording(){
         for(auto p:f.pools)require(vkResetDescriptorPool(device_,p,0),"Reset descriptors");
         f.pool_index=f.descriptor_count=0;
     }
-    f.queries=0;
+    const unsigned prev_queries=f.queries;
+    f.queries=f.reset_queries=0;
     f.epoch=++recording_epoch_;last_uniforms_={};empty_uniform_={};last_descriptor_set_={};bindings_valid_=false;
     require(vkResetCommandPool(device_,f.pool,0),"Reset commands");
     command_=f.command;
@@ -824,6 +848,8 @@ void Context::start_recording(){
     const float zero[4]{};empty_uniform_=allocate(zero,sizeof zero);
     f.scene_timing=false;f.effect_timing=0;
     if(f.timestamps){vkCmdResetQueryPool(command_,f.timestamps,0,2+EffectTimingCount*2);vkCmdWriteTimestamp(command_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,f.timestamps,0);}
+    if(f.occlusion&&prev_queries){f.reset_queries=std::min(QueryCapacity,((prev_queries+255u)/256u)*256u);
+        vkCmdResetQueryPool(command_,f.occlusion,0,f.reset_queries);}
 }
 void Context::retire(Frame& f){
     if(!f.submitted)return;
@@ -1482,12 +1508,20 @@ void Context::begin_occlusion(){
     start();if(pass_live_&&pass_parallel_)target(active_,false);auto& f=frames_[frame_];
     if(f.queries==QueryCapacity)throw std::runtime_error("Vulkan per-submission draw limit exceeded");
     if(!pass_live_||query_live_)throw std::runtime_error("Invalid Vulkan occlusion begin");
-    // Reset only a block that will be used, outside the render pass. Ordinary
-    // native draws use no diagnostic queries and do not clear 32768 slots.
+    // Reset only a block that will be used, outside the render pass, if not already reset in start_recording().
     constexpr unsigned ResetBatch=256;
-    if(f.queries%ResetBatch==0){const auto current=active_;end_pass();
-        vkCmdResetQueryPool(command_,f.occlusion,f.queries,ResetBatch);target(current,false);}
-    vkCmdBeginQuery(command_,f.occlusion,f.queries,features_.occlusionQueryPrecise?VK_QUERY_CONTROL_PRECISE_BIT:0);query_live_=true;
+    if(f.queries>=f.reset_queries){
+        const unsigned count=std::min(ResetBatch,QueryCapacity-f.queries);
+        const auto current=active_;end_pass();
+        vkCmdResetQueryPool(command_,f.occlusion,f.queries,count);target(current,false);
+        f.reset_queries=f.queries+count;
+    }
+#if defined(__ANDROID__) || defined(ANDROID)
+    vkCmdBeginQuery(command_,f.occlusion,f.queries,0);
+#else
+    vkCmdBeginQuery(command_,f.occlusion,f.queries,features_.occlusionQueryPrecise?VK_QUERY_CONTROL_PRECISE_BIT:0);
+#endif
+    query_live_=true;
 }
 unsigned Context::end_occlusion(){auto& f=frames_[frame_];vkCmdEndQuery(command_,f.occlusion,f.queries);query_live_=false;return f.queries++;}
 void Context::submit(){
@@ -1515,6 +1549,13 @@ void Context::submit(){
         const auto presented=vkQueuePresentKHR(queue_,&p);
         if(presented==VK_ERROR_OUT_OF_DATE_KHR||presented==VK_SUBOPTIMAL_KHR)swapchain_stale_=true;
         else require(presented,"Present Vulkan frame");
+#elif defined(__ANDROID__) || defined(ANDROID)
+        const VkResult pres_res=vkQueuePresentKHR(queue_,&p);
+        if(pres_res==VK_ERROR_OUT_OF_DATE_KHR||pres_res==VK_SUBOPTIMAL_KHR||pres_res==VK_ERROR_SURFACE_LOST_KHR){
+            recreate_swapchain();
+        }else if(pres_res!=VK_SUCCESS){
+            require(pres_res,"Present Vulkan frame");
+        }
 #else
         require(vkQueuePresentKHR(queue_,&p),"Present Vulkan frame");
 #endif
@@ -1600,6 +1641,54 @@ void Context::resolve(const Texture& source,const Texture& destination){
     vkCmdResolveImage(command_,source->image,source->layout,destination->image,destination->layout,1,&resolve);
 }
 void Context::setup_display(unsigned width,unsigned height){
+#if defined(__ANDROID__) || defined(ANDROID)
+    if(!g_android_window)throw std::runtime_error("Android SDL_Window not set");
+    if(!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(g_android_window),instance_,&surface_))
+        throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ")+SDL_GetError());
+    VkBool32 supported=0;
+    require(vkGetPhysicalDeviceSurfaceSupportKHR(physical_,family_,surface_,&supported),"Check display queue");
+    if(!supported)throw std::runtime_error("Graphics queue cannot present");
+    VkSurfaceCapabilitiesKHR caps{};
+    require(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_,surface_,&caps),"Get display capabilities");
+    display_width_=caps.currentExtent.width;
+    display_height_=caps.currentExtent.height;
+    if(display_width_==0xFFFFFFFFu||display_width_==0||display_height_==0){
+        int dw=int(width),dh=int(height);
+        SDL_Vulkan_GetDrawableSize(static_cast<SDL_Window*>(g_android_window),&dw,&dh);
+        display_width_=unsigned(std::max(1,dw));
+        display_height_=unsigned(std::max(1,dh));
+    }
+    native_refresh=60u;
+    unsigned count=0;
+    require(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_,surface_,&count,nullptr),"Enumerate display formats");
+    std::vector<VkSurfaceFormatKHR> formats(count);
+    require(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_,surface_,&count,formats.data()),"Get display formats");
+    auto format=std::find_if(formats.begin(),formats.end(),[](auto f){return f.format==VK_FORMAT_B8G8R8A8_UNORM||f.format==VK_FORMAT_R8G8B8A8_UNORM;});
+    if(format==formats.end())format=formats.begin();
+    if(format==formats.end())throw std::runtime_error("No native RGBA8 swapchain format");
+    unsigned images=std::max(3u,caps.minImageCount);
+    if(caps.maxImageCount)images=std::min(images,caps.maxImageCount);
+    VkSwapchainCreateInfoKHR swap{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    swap.surface=surface_;swap.minImageCount=images;swap.imageFormat=format->format;swap.imageColorSpace=format->colorSpace;
+    swap.imageExtent={display_width_,display_height_};swap.imageArrayLayers=1;swap.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swap.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    swap.preTransform=(caps.supportedTransforms&VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)?VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR:caps.currentTransform;
+    swap.compositeAlpha=(caps.supportedCompositeAlpha&VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)?VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    swap.presentMode=VK_PRESENT_MODE_FIFO_KHR;swap.clipped=VK_TRUE;
+    require(vkCreateSwapchainKHR(device_,&swap,nullptr,&swapchain_),"Create Android swapchain");
+    require(vkGetSwapchainImagesKHR(device_,swapchain_,&count,nullptr),"Enumerate swapchain images");
+    std::vector<VkImage> handles(count);
+    require(vkGetSwapchainImagesKHR(device_,swapchain_,&count,handles.data()),"Get swapchain images");
+    for(auto handle:handles){
+        auto image=std::make_shared<Image>();image->device=device_;image->image=handle;
+        image->width=display_width_;image->height=display_height_;image->format=format->format;image->owned=false;
+        swap_images_.push_back(image);
+    }
+    VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    rendered_.resize(swap_images_.size());
+    for(auto& s:rendered_)require(vkCreateSemaphore(device_,&semaphore,nullptr,&s),"Create present semaphore");
+    std::fprintf(stdout,"[vk-android] swapchain %ux%u, %zu images\n",display_width_,display_height_,swap_images_.size());
+#else
     unsigned count=0;require(vkGetPhysicalDeviceDisplayPropertiesKHR(physical_,&count,nullptr),"Enumerate PS5 displays");
     if(!count)throw std::runtime_error("RADV has no native display");std::vector<VkDisplayPropertiesKHR> displays(count);
     require(vkGetPhysicalDeviceDisplayPropertiesKHR(physical_,&count,displays.data()),"Get PS5 display");const auto display=displays[0].display;
@@ -1639,6 +1728,65 @@ void Context::setup_display(unsigned width,unsigned height){
     for(auto handle:handles){auto image=std::make_shared<Image>();image->device=device_;image->image=handle;image->width=display_width_;image->height=display_height_;image->format=format->format;image->owned=false;swap_images_.push_back(image);}
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     rendered_.resize(swap_images_.size());for(auto& s:rendered_)require(vkCreateSemaphore(device_,&semaphore,nullptr,&s),"Create present semaphore");
+#endif
+}
+void Context::recreate_swapchain(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    if(device_==VK_NULL_HANDLE)return;
+    vkDeviceWaitIdle(device_);
+    for(auto s:rendered_)if(s!=VK_NULL_HANDLE)vkDestroySemaphore(device_,s,nullptr);
+    rendered_.clear();
+    swap_images_.clear();
+    VkSurfaceCapabilitiesKHR caps{};
+    VkResult cap_res=(surface_!=VK_NULL_HANDLE)?vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_,surface_,&caps):VK_ERROR_SURFACE_LOST_KHR;
+    if(cap_res==VK_ERROR_SURFACE_LOST_KHR||surface_==VK_NULL_HANDLE){
+        if(swapchain_!=VK_NULL_HANDLE){vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;}
+        if(surface_!=VK_NULL_HANDLE){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;}
+        if(!g_android_window||!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(g_android_window),instance_,&surface_))return;
+        cap_res=vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_,surface_,&caps);
+        if(cap_res!=VK_SUCCESS){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;return;}
+    }else if(cap_res!=VK_SUCCESS){
+        return;
+    }
+    unsigned w=caps.currentExtent.width,h=caps.currentExtent.height;
+    if(w==0xFFFFFFFFu||w==0||h==0){
+        int dw=int(display_width_),dh=int(display_height_);
+        if(g_android_window)SDL_Vulkan_GetDrawableSize(static_cast<SDL_Window*>(g_android_window),&dw,&dh);
+        w=unsigned(std::max(1,dw));h=unsigned(std::max(1,dh));
+    }
+    display_width_=w;display_height_=h;
+    unsigned count=0;
+    if(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_,surface_,&count,nullptr)!=VK_SUCCESS||count==0)return;
+    std::vector<VkSurfaceFormatKHR> formats(count);
+    if(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_,surface_,&count,formats.data())!=VK_SUCCESS)return;
+    auto format=std::find_if(formats.begin(),formats.end(),[](auto f){return f.format==VK_FORMAT_B8G8R8A8_UNORM||f.format==VK_FORMAT_R8G8B8A8_UNORM;});
+    if(format==formats.end())format=formats.begin();
+    unsigned images=std::max(3u,caps.minImageCount);
+    if(caps.maxImageCount)images=std::min(images,caps.maxImageCount);
+    VkSwapchainKHR old_swap=swapchain_;
+    VkSwapchainCreateInfoKHR swap{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    swap.surface=surface_;swap.minImageCount=images;swap.imageFormat=format->format;swap.imageColorSpace=format->colorSpace;
+    swap.imageExtent={display_width_,display_height_};swap.imageArrayLayers=1;swap.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swap.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    swap.preTransform=(caps.supportedTransforms&VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)?VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR:caps.currentTransform;
+    swap.compositeAlpha=(caps.supportedCompositeAlpha&VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)?VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    swap.presentMode=VK_PRESENT_MODE_FIFO_KHR;swap.clipped=VK_TRUE;swap.oldSwapchain=old_swap;
+    VkSwapchainKHR new_swap=VK_NULL_HANDLE;
+    if(vkCreateSwapchainKHR(device_,&swap,nullptr,&new_swap)!=VK_SUCCESS)return;
+    if(old_swap!=VK_NULL_HANDLE)vkDestroySwapchainKHR(device_,old_swap,nullptr);
+    swapchain_=new_swap;
+    if(vkGetSwapchainImagesKHR(device_,swapchain_,&count,nullptr)!=VK_SUCCESS)return;
+    std::vector<VkImage> handles(count);
+    if(vkGetSwapchainImagesKHR(device_,swapchain_,&count,handles.data())!=VK_SUCCESS)return;
+    for(auto handle:handles){
+        auto image=std::make_shared<Image>();image->device=device_;image->image=handle;
+        image->width=display_width_;image->height=display_height_;image->format=format->format;image->owned=false;
+        swap_images_.push_back(image);
+    }
+    VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    rendered_.resize(swap_images_.size());
+    for(auto& s:rendered_)require(vkCreateSemaphore(device_,&semaphore,nullptr,&s),"Create present semaphore");
+#endif
 }
 #ifdef OR2_VK_WINDOW
 // The window's swapchain at its drawable size: FIFO (vsync), RGBA8. Called
@@ -1716,6 +1864,20 @@ Texture Context::display_target(){
             if(result==VK_SUBOPTIMAL_KHR){swapchain_stale_=true;break;}
             if(result==VK_ERROR_OUT_OF_DATE_KHR&&attempt==0){create_swapchain();if(swap_images_.empty())return host_display_;continue;}
             require(result,"Acquire window image");
+        }
+#elif defined(__ANDROID__) || defined(ANDROID)
+        if(swapchain_==VK_NULL_HANDLE)recreate_swapchain();
+        if(swapchain_==VK_NULL_HANDLE||swap_images_.empty())return host_display_;
+        for(int attempt=0;attempt<2;++attempt){
+            const VkResult acq_res=vkAcquireNextImageKHR(device_,swapchain_,std::numeric_limits<std::uint64_t>::max(),frames_[frame_].acquired,VK_NULL_HANDLE,&swap_index_);
+            if(acq_res==VK_SUCCESS)break;
+            if(acq_res==VK_SUBOPTIMAL_KHR){recreate_swapchain();if(swap_images_.empty())return host_display_;continue;}
+            if(acq_res==VK_ERROR_OUT_OF_DATE_KHR||acq_res==VK_ERROR_SURFACE_LOST_KHR){
+                recreate_swapchain();
+                if(swapchain_==VK_NULL_HANDLE||swap_images_.empty())return host_display_;
+                continue;
+            }
+            require(acq_res,"Acquire Android image");
         }
 #else
         {

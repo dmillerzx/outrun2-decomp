@@ -118,7 +118,7 @@ inline std::map<Key,std::uint64_t>& table(){static std::map<Key,std::uint64_t> t
 inline void note(unsigned kind){
     if(!on())return;
     Key k;k.kind=kind;k.mode=platform::gameplay_diag::mode.load(std::memory_order_relaxed);
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     void* frames[11];const int n=backtrace(frames,11);
     const auto base=reinterpret_cast<std::uintptr_t>(&__executable_start);
     for(int i=2;i<n&&i-2<int(k.frames.size());++i)k.frames[std::size_t(i-2)]=reinterpret_cast<std::uintptr_t>(frames[i])-base;

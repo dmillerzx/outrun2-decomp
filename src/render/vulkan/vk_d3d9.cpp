@@ -76,6 +76,9 @@ VulkanD3D9Device::VulkanD3D9Device(Context& context,unsigned w,unsigned h,bool f
     geometry_.reserve(2048);images_.reserve(2048);index_ranges_.reserve(1024);
     native_layouts_.reserve(256);depths_.reserve(32);draw_pipelines_.reserve(1024);
     retire_listener_=context_.add_retire_listener([this](std::uint64_t epoch,const std::vector<std::uint64_t>& samples){retire_queries(epoch,samples);});
+    VkFormatProperties uscaled_props{};
+    vkGetPhysicalDeviceFormatProperties(context_.physical(),VK_FORMAT_R8G8B8A8_USCALED,&uscaled_props);
+    uscaled_supported_=(uscaled_props.bufferFeatures&VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)!=0;
     resize_back_buffer(w,h);dummy2d_=context_.image(1,1);dummycube_=context_.image(1,1,1,6);
     const unsigned char black[4]{0,0,0,255};context_.upload(dummy2d_,0,0,black,4);
     for(unsigned f=0;f<6;++f)context_.upload(dummycube_,f,0,black,4);
@@ -480,10 +483,15 @@ bool VulkanD3D9Device::prepare_native(std::uint32_t type,std::int32_t base,std::
                 if(e.type>5||e.stream>=streams.size())return false;
                 const unsigned need=e.type<=3?4u*(e.type+1):4u;
                 built.ends[e.stream]=std::max(built.ends[e.stream],unsigned(e.offset)+need);built.stream_mask|=1u<<e.stream;
+                const VkFormat fmt=(e.type==5&&!uscaled_supported_)?VK_FORMAT_R8G8B8A8_UNORM:formats[e.type];
                 for(const auto& input:vs->program.inputs)if(input.usage==e.usage&&input.usage_index==e.usage_index){
                     if(input.reg>=16)return false;
-                    built.attributes[input.reg]={e.stream,std::uint32_t(formats[e.type]),e.offset};
-                    built.blobs[32]&=~(1<<input.reg);if(e.type==4)built.blobs[32]|=1<<input.reg;
+                    built.attributes[input.reg]={e.stream,std::uint32_t(fmt),e.offset};
+                    auto bits=static_cast<std::uint32_t>(built.blobs[32]);
+                    bits&=~((1u<<input.reg)|(1u<<(16u+input.reg)));
+                    if(e.type==4)bits|=1u<<input.reg;
+                    else if(e.type==5&&!uscaled_supported_)bits|=1u<<(16u+input.reg);
+                    built.blobs[32]=static_cast<std::int32_t>(bits);
                 }
             }
             if(native_layouts_.size()>=256){native_layouts_.clear();last_native_layout_=nullptr;}

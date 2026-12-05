@@ -237,7 +237,7 @@ private:
     // on the multisampled scene.
     unsigned transparency_mode()const;
     float ui_side()const;          // PC units added on each side of a full-screen pretransformed draw on the full-width 2D layer
-    unsigned msaa_{1},gpu_active_queries_{};std::uint64_t frame_samples_{};bool frame_queries_{};
+    unsigned msaa_{1},gpu_active_queries_{};std::uint64_t frame_samples_{};bool frame_queries_{},uscaled_supported_{true};
     // D3D9 occlusion queries over per-draw Vulkan queries. Results arrive when
     // the recordings holding their draws retire; GetData reports S_FALSE until
     // then, as on the PC, so the scene never waits for the GPU mid-frame.

@@ -29,7 +29,7 @@ inline void pc_perf_reset(){
     for(auto* z:pc_perf_zones()){z->ticks.store(0,std::memory_order_relaxed);z->calls.store(0,std::memory_order_relaxed);}
     cpu_attribution::reset();
 }
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(__ANDROID__) && !defined(ANDROID)
 inline std::uint64_t pc_perf_now(){std::uint64_t t;__asm__ volatile("mrs %0, cntpct_el0":"=r"(t));return t;}
 inline std::uint64_t pc_perf_freq(){std::uint64_t f;__asm__ volatile("mrs %0, cntfrq_el0":"=r"(f));return f;}
 #else

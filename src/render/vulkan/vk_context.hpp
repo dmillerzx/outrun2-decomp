@@ -15,6 +15,9 @@
 #include <thread>
 
 namespace outrun::render::vulkan {
+#if defined(__ANDROID__) || defined(ANDROID)
+void set_android_window(void* window);
+#endif
 // Port (R99): device memory in large blocks, images and host buffers bound at offsets (vk_context.cpp)
 struct MemoryArena;
 struct ArenaSlot { std::shared_ptr<MemoryArena> arena; void* block{}; VkDeviceSize offset{},size{}; };
@@ -251,7 +254,7 @@ private:
     VkDescriptorPool descriptor_pool();
     void start(){if(!recording_)start_recording();}
     void start_recording();void transition_image(const Texture&,VkImageLayout);void retain_buffer(const std::shared_ptr<Buffer>&);
-    void setup_display(unsigned width,unsigned height); void create_swapchain(); void destroy();
+    void setup_display(unsigned width,unsigned height); void create_swapchain(); void recreate_swapchain(); void destroy();
     void load_pipeline_cache(); void save_pipeline_cache();
     VkShaderModule linked_shader(unsigned,const std::array<std::int32_t,33>&);
     struct RecordingWorkers;std::unique_ptr<RecordingWorkers> recording_workers_;
@@ -304,7 +307,7 @@ private:
         std::vector<VkDescriptorPool> pools; unsigned pool_index{},descriptor_count{};
         std::unordered_map<std::array<std::uint64_t,39>,VkDescriptorSet,DescriptorHash> descriptor_sets;
 
-        VkQueryPool occlusion{},timestamps{}; unsigned queries{};
+        VkQueryPool occlusion{},timestamps{}; unsigned queries{},reset_queries{};
     };
     void retire(Frame&);
     std::array<Frame,FramesInFlight> frames_{}; unsigned frame_{};

@@ -29,12 +29,11 @@
 #include "system/setup_screen.hpp"
 #include "enhancements/gpu_backend.hpp"
 #include "enhancements/frame_rate.hpp"
-#include "enhancements/outrun2006_tweaks.hpp"
 #include "enhancements/vibration.hpp"
 #include "enhancements/video.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
-#include "vk_context.hpp"
+#include "render/vulkan/vk_context.hpp"
 #include <jni.h>
 #include <SDL_haptic.h>
 #include <SDL_system.h>
@@ -178,7 +177,7 @@ public:
     bool set_frontend_overlay(std::uint32_t t, float f) override { return outrun::ps5_runtime::ps5_renderer_set_frontend_overlay(r_, t, f); }
     bool set_frontend_game_backdrop(bool v) override { return outrun::ps5_runtime::ps5_renderer_set_frontend_game_backdrop(r_, v); }
     bool set_movie_frame(const std::uint8_t* rgba, std::uint32_t w, std::uint32_t h) override { return outrun::ps5_runtime::ps5_renderer_set_movie_frame(r_, rgba, w, h); }
-    bool set_pc_scene(std::function<void(outrun::platform::PcD3D9Device&)> scene) override { return outrun::ps5_runtime::ps5_renderer_set_pc_scene(r_, std::move(scene)); }
+    bool set_pc_scene(std::function<void()> scene) override { return outrun::ps5_runtime::ps5_renderer_set_pc_scene(r_, std::move(scene)); }
     bool draw() override {
         host_.widescreen = outrun::ps5_runtime::g_widescreen;
         // Enforce 60.0 Hz frame pacing (16.666 ms per frame) to prevent game logic fast-forward
@@ -215,27 +214,6 @@ public:
                  start.scene_owner_fault,
                  start.scene_owner_fault_reason.c_str(),
                  start.gate_waits);
-        }
-
-        // Controller Vibration / Force Feedback haptic feedback:
-        // Strictly active only during live race modes (mode 16=Race, mode 18=Heart Attack/Course)
-        // and when active gameplay is not paused
-        const bool paused = (context_.event_function36.title_pause_flag_95b214 != 0u ||
-                             context_.event_function36.title_pause_flag_7d2614 != 0u);
-        const bool in_race = (context_.mode_state.current == 16u || context_.mode_state.current == 18u) && !paused;
-        if (in_race) {
-            const auto& car_data = context_.event_function36.car_select.car_799d18;
-            if (!car_data.empty()) {
-                outrun::driving::Bytes car(const_cast<std::uint8_t*>(car_data.data()), car_data.size());
-                outrun::enhancements::VibrationState vib{};
-                outrun::enhancements::update_car_vibration(car, vib, 1.0f);
-                trigger_android_haptics(vib.left_motor, vib.right_motor);
-            } else {
-                trigger_android_haptics(0.0f, 0.0f);
-            }
-        } else {
-            // Instantly silence all rumble whenever outside of active racing (menus, pause, attract)
-            trigger_android_haptics(0.0f, 0.0f);
         }
 
         return true;
@@ -485,7 +463,10 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         target_h = std::min(1080, draw_h);
     }
     LOGI("Created Vulkan fullscreen window (%dx%d)", target_w, target_h);
-    outrun::ps5_runtime::vulkan::set_android_window(window);
+    outrun::render::vulkan::set_android_window(window);
+    outrun::enhancements::set_vibration_output([](float low, float high) {
+        trigger_android_haptics(low, high);
+    });
 
     // Gamepad controller detection
     SDL_GameController* controller = nullptr;
@@ -721,9 +702,6 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 }
             }
             LOGI("EXE image prepared and loaded into memory!");
-
-            // Apply complete emoose/OutRun2006Tweaks suite to game image
-            outrun::enhancements::apply_outrun2006_tweaks();
 
             auto context_owner = std::make_unique<outrun::platform::NativeRuntimeContext>();
             auto& context = *context_owner;

@@ -15,14 +15,19 @@ add_compile_definitions(
     OR2_HAVE_VORBIS=1
     OR2_VULKAN=1
     OR2_PS5_VULKAN=1
+    OR2_ENHANCEMENTS=1
 )
 
 # Core engine sources
 file(GLOB OR2_DRIVING_SOURCES "${OR2_ROOT}/src/driving/*.cpp")
 file(GLOB OR2_PLATFORM_SOURCES "${OR2_ROOT}/src/platform/*.cpp")
+list(FILTER OR2_PLATFORM_SOURCES EXCLUDE REGEX ".*/render_capture_jpeg\\.cpp$")
 file(GLOB OR2_SYSTEM_SOURCES "${OR2_ROOT}/src/system/*.cpp")
 file(GLOB OR2_RUNTIME_SOURCES "${OR2_ROOT}/src/runtime/*.cpp")
 file(GLOB OR2_ENHANCEMENT_SOURCES "${OR2_ROOT}/src/enhancements/*.cpp")
+list(FILTER OR2_ENHANCEMENT_SOURCES EXCLUDE REGEX ".*_(vulkan)\\.cpp$")
+
+include("${OR2_ROOT}/src/render/common_sources.cmake")
 
 set(OR2_CORE_SOURCES
     ${OR2_DRIVING_SOURCES}
@@ -30,6 +35,7 @@ set(OR2_CORE_SOURCES
     ${OR2_SYSTEM_SOURCES}
     ${OR2_RUNTIME_SOURCES}
     ${OR2_ENHANCEMENT_SOURCES}
+    ${OR2_COMMON_RENDER_SOURCES}
     "${OR2_ROOT}/src/asset_views.cpp"
     "${OR2_ROOT}/src/pc_pmt.cpp"
     "${OR2_ROOT}/src/ports/pecompact_memory.cpp"
@@ -37,28 +43,50 @@ set(OR2_CORE_SOURCES
     "${OR2_ROOT}/src/input/runtime_adapter.cpp"
 )
 
-# Vulkan and platform glue from ps5/source
+# Vulkan and platform glue
 set(OR2_PLATFORM_GLUE
     "${OR2_ROOT}/ps5/source/audio.cpp"
     "${OR2_ROOT}/ps5/source/platform_api.cpp"
     "${OR2_ROOT}/ps5/source/renderer.cpp"
     "${OR2_ROOT}/ps5/source/setup_display.cpp"
-    "${OR2_ROOT}/ps5/source/vk_api.cpp"
-    "${OR2_ROOT}/ps5/source/vk_context.cpp"
-    "${OR2_ROOT}/ps5/source/vk_d3d9.cpp"
-    "${OR2_ROOT}/ps5/source/vk_display.cpp"
+    "${OR2_ROOT}/ps5/source/storage.cpp"
+    "${OR2_ROOT}/src/render/vulkan/vk_api.cpp"
+    "${OR2_ROOT}/src/render/vulkan/vk_context.cpp"
+    "${OR2_ROOT}/src/render/vulkan/vk_d3d9.cpp"
+    "${OR2_ROOT}/src/render/vulkan/vk_display.cpp"
     "${OR2_ROOT}/ps5/source/sdl_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/source/stb_vorbis.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/source/main.cpp"
 )
 
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+find_program(OR2_GLSLC NAMES glslc HINTS "${ANDROID_NDK}/shader-tools/windows-x86_64" "${ANDROID_NDK}/shader-tools/linux-x86_64" "${ANDROID_NDK}/shader-tools/darwin-x86_64" REQUIRED)
+find_program(OR2_SPIRV_VAL NAMES spirv-val HINTS "${ANDROID_NDK}/shader-tools/windows-x86_64" "${ANDROID_NDK}/shader-tools/linux-x86_64" "${ANDROID_NDK}/shader-tools/darwin-x86_64" REQUIRED)
+find_program(OR2_SPIRV_OPT NAMES spirv-opt HINTS "${ANDROID_NDK}/shader-tools/windows-x86_64" "${ANDROID_NDK}/shader-tools/linux-x86_64" "${ANDROID_NDK}/shader-tools/darwin-x86_64" REQUIRED)
+
+set(OR2_VK_DIR "${OR2_ROOT}/src/render/vulkan")
+set(OR2_ANDROID_VK_SHADERS "${CMAKE_CURRENT_BINARY_DIR}/generated/pc_vk_shaders.hpp")
+set(OR2_VK_PIPELINE_STATES "${OR2_ROOT}/ps5/title/vulkan_pipeline_states.zlib")
+add_custom_command(OUTPUT "${OR2_ANDROID_VK_SHADERS}"
+    COMMAND "${Python3_EXECUTABLE}" "${OR2_ROOT}/tools/compile_vulkan_shaders.py" "${OR2_ANDROID_VK_SHADERS}"
+        --compiler "${OR2_GLSLC}" --validator "${OR2_SPIRV_VAL}" --optimizer "${OR2_SPIRV_OPT}"
+        --pipeline-states "${OR2_VK_PIPELINE_STATES}"
+    DEPENDS "${OR2_ROOT}/tools/compile_vulkan_shaders.py" "${OR2_ROOT}/tools/fsr_vulkan_shaders.py" "${OR2_VK_PIPELINE_STATES}"
+        "${OR2_VK_DIR}/vk_context.hpp" "${OR2_VK_DIR}/fxaa.frag" "${OR2_ROOT}/switch/shaders/pc_ffp_fsh.glsl"
+        "${OR2_ROOT}/switch/shaders/pc_ps11_uber_fsh.glsl" "${OR2_ROOT}/switch/shaders/pc_ps14_uber_fsh.glsl"
+        "${OR2_ROOT}/switch/shaders/pc_vs_uber_vsh.glsl" "${OR2_ROOT}/src/enhancements/fsr_build/frame_generation_stability.frag"
+)
+
 add_library(main SHARED
     ${OR2_CORE_SOURCES}
     ${OR2_PLATFORM_GLUE}
+    "${OR2_ANDROID_VK_SHADERS}"
 )
 
 target_include_directories(main PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${OR2_ROOT}/src"
+    "${OR2_ROOT}/src/render/vulkan"
     "${OR2_ROOT}/ps5/source"
     "${CMAKE_CURRENT_SOURCE_DIR}/source"
     "${SDL_ROOT}/include"

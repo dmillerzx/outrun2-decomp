@@ -19,7 +19,7 @@
 #include <cstring>
 #include <set>
 #include <sstream>
-#if __has_include(<execinfo.h>)
+#if !defined(__ANDROID__) && __has_include(<execinfo.h>)
 #define OR2_HAVE_BACKTRACE 1
 #include <execinfo.h>
 #endif
