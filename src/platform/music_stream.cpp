@@ -1,9 +1,10 @@
 #include "platform/music_stream.hpp"
+#include "enhancements/music_wav.hpp"
+#include "enhancements/music_flac.hpp"
+#include "system/perf.hpp"
 #include <algorithm>
 #include <cstring>
-#if defined(OR2_ANDROID)
-#include "stb_vorbis.h"
-#elif defined(OR2_HAVE_VORBIS)
+#if defined(OR2_HAVE_VORBIS)
 #include <vorbis/vorbisfile.h>
 #endif
 
@@ -40,9 +41,11 @@ struct MusicStream::Impl {
     std::vector<std::int16_t> pending;   // decoded source frames (stereo) not yet consumed
     std::size_t base{};                  // index of pending[0] (frames)
     double position{};                   // source frame position of the next output frame
-#if defined(OR2_ANDROID)
-    stb_vorbis* vb{};
-#elif defined(OR2_HAVE_VORBIS)
+    // Port: music_wav (enhancements/music_wav.hpp): a RIFF WAVE file instead of Ogg Vorbis.
+    bool wav{};enhancements::WavInfo wav_info;std::size_t wav_at{};
+    // Port: music_wav, a FLAC file (enhancements/music_flac.hpp).
+    bool flac{};enhancements::FlacInfo flac_info;std::size_t flac_at{};
+#if defined(OR2_HAVE_VORBIS)
     OggVorbis_File vf{};
     static std::size_t read(void* p,std::size_t size,std::size_t n,void* user){
         auto& s=*static_cast<Impl*>(user);const std::size_t want=size*n,left=s.file.size()-s.read_at,take=std::min(want,left);
@@ -54,18 +57,17 @@ struct MusicStream::Impl {
     static long tell(void* user){return long(static_cast<Impl*>(user)->read_at);}
 #endif
     void close(){
-#if defined(OR2_ANDROID)
-        if(vb){stb_vorbis_close(vb);vb=nullptr;}
-#elif defined(OR2_HAVE_VORBIS)
-        if(open)ov_clear(&vf);
+#if defined(OR2_HAVE_VORBIS)
+        if(open&&!wav&&!flac)ov_clear(&vf);
 #endif
+        wav=false;wav_at=0;flac=false;flac_at=0;
         open=false;ended=false;pending.clear();base=0;position=0;file.clear();read_at=0;
     }
 };
 MusicStream::MusicStream():impl_(new Impl){}
 MusicStream::~MusicStream(){impl_->close();}
 bool MusicStream::decoder_available(){
-#if defined(OR2_ANDROID) || defined(OR2_HAVE_VORBIS)
+#if defined(OR2_HAVE_VORBIS)
     return true;
 #else
     return false;
@@ -73,19 +75,17 @@ bool MusicStream::decoder_available(){
 }
 bool MusicStream::open(std::vector<std::uint8_t> file,bool loop,std::string& error){
     auto& s=*impl_;s.close();
-#if defined(OR2_ANDROID)
-    s.file=std::move(file);s.read_at=0;
-    int err=0;
-    s.vb=stb_vorbis_open_memory(s.file.data(),int(s.file.size()),&err,nullptr);
-    if(!s.vb){s.file.clear();return fail(error,"music: not an Ogg Vorbis stream");}
-    const stb_vorbis_info info=stb_vorbis_get_info(s.vb);
-    if(info.channels<1||info.channels>2||info.sample_rate<8000||info.sample_rate>192000){
-        stb_vorbis_close(s.vb);s.vb=nullptr;s.file.clear();return fail(error,"music: unsupported Vorbis layout");
+    if(enhancements::music_wav_parse(file,s.wav_info)){   // Port: music_wav
+        s.file=std::move(file);s.wav=true;s.wav_at=0;s.rate=s.wav_info.rate;s.channels=s.wav_info.channels;
+        s.open=true;s.loop=loop;stats.rate=s.rate;stats.channels=s.channels;++stats.opens;
+        return true;
     }
-    s.open=true;s.loop=loop;s.rate=std::uint32_t(info.sample_rate);s.channels=std::uint32_t(info.channels);
-    stats.rate=s.rate;stats.channels=s.channels;++stats.opens;
-    return true;
-#elif defined(OR2_HAVE_VORBIS)
+    if(enhancements::music_flac_parse(file,s.flac_info)){   // Port: music_wav, FLAC
+        s.file=std::move(file);s.flac=true;s.flac_at=s.flac_info.first;s.rate=s.flac_info.rate;s.channels=s.flac_info.channels;
+        s.open=true;s.loop=loop;stats.rate=s.rate;stats.channels=s.channels;++stats.opens;
+        return true;
+    }
+#if defined(OR2_HAVE_VORBIS)
     s.file=std::move(file);s.read_at=0;
     const ov_callbacks cb{&Impl::read,&Impl::seek,nullptr,&Impl::tell};
     if(ov_open_callbacks(&s,&s.vf,nullptr,0,cb)!=0){s.file.clear();return fail(error,"music: not an Ogg Vorbis stream");}
@@ -99,30 +99,35 @@ bool MusicStream::open(std::vector<std::uint8_t> file,bool loop,std::string& err
     return fail(error,"music: no Vorbis decoder in this build");
 #endif
 }
+bool MusicStream::prime(std::string& error){return !impl_->open||impl_->ended||!impl_->pending.empty()||refill(error);}
+void MusicStream::swap(MusicStream& other) noexcept{impl_.swap(other.impl_);std::swap(stats,other.stats);}
 void MusicStream::stop(){if(impl_->open)++stats.stops;impl_->close();}
 bool MusicStream::playing()const{return impl_->open&&!impl_->ended;}
 bool MusicStream::refill(std::string& error){
-#if defined(OR2_ANDROID)
-    auto& s=*impl_;
-    if(!s.vb)return false;
-    short raw[4096];
-    for(int attempt=0;attempt<4;++attempt){
-        const int got=stb_vorbis_get_samples_short_interleaved(s.vb,int(s.channels),raw,int(sizeof(raw)/sizeof(short)));
-        if(got>0){
-            const std::size_t total=std::size_t(got)*s.channels;
-            if(s.channels==2)s.pending.insert(s.pending.end(),raw,raw+total);
-            else for(int i=0;i<got;++i){s.pending.push_back(raw[i]);s.pending.push_back(raw[i]);}
-            return true;
-        }
-        if(got==0){
+    OR2_PERF_ZONE("music stream decode");
+    if(impl_->wav){   // Port: music_wav, 2048 frames at a time
+        auto& s=*impl_;
+        if(s.wav_at>=s.wav_info.size){
             if(!s.loop){s.ended=true;++stats.ends;return true;}
-            stb_vorbis_seek_start(s.vb);
-            ++stats.loops;continue;
+            s.wav_at=0;++stats.loops;
         }
-        return fail(error,"music: Vorbis decode error");
+        s.wav_at=enhancements::music_wav_decode(s.file,s.wav_info,s.wav_at,2048,s.pending);
+        return true;
     }
-    return fail(error,"music: no data after a loop seek");
-#elif defined(OR2_HAVE_VORBIS)
+    if(impl_->flac){   // Port: music_wav, one FLAC frame at a time
+        auto& s=*impl_;
+        for(int attempt=0;attempt<2;++attempt){
+            if(s.flac_at>=s.flac_info.size){
+                if(!s.loop){s.ended=true;++stats.ends;return true;}
+                s.flac_at=s.flac_info.first;++stats.loops;
+            }
+            const std::size_t had=s.pending.size();
+            s.flac_at=enhancements::music_flac_decode(s.file,s.flac_info,s.flac_at,s.pending);
+            if(s.pending.size()>had)return true;
+        }
+        return fail(error,"music: no FLAC frame after a loop");
+    }
+#if defined(OR2_HAVE_VORBIS)
     auto& s=*impl_;
     char raw[8192];int section=0;
     for(int attempt=0;attempt<4;++attempt){
@@ -147,6 +152,7 @@ bool MusicStream::refill(std::string& error){
 #endif
 }
 bool MusicStream::mix_add(double* acc,std::size_t frames,double gain,std::string& error){
+    OR2_PERF_ZONE("music stream mixing");
     auto& s=*impl_;
     if(!s.open||s.ended)return true;
     const double step=double(s.rate)/48000.0;

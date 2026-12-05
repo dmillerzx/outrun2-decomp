@@ -1,148 +1,117 @@
 #include "enhancements/vibration.hpp"
+#include "enhancements/tweaks.hpp"
+#include "enhancements/video.hpp"
 #include <algorithm>
-#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace outrun::enhancements {
-
 namespace {
-
-// C2C Xbox sub_1149C0: evaluates road surface flags into vibration intensity
-float eval_surface_vibration(std::uint32_t surface_flags, bool is_in_air, bool& is_rumble_strip) {
-    if (surface_flags > 0x400) {
-        if (surface_flags > 0x100000) {
-            switch (surface_flags) {
-            case 0x200000u: return 0.80f; // off-road grass
-            case 0x400000u: return is_in_air ? 0.25f : 0.90f; // gravel/dirt
-            case 0x800000u: return 0.50f;
-            default: break;
-            }
-        } else {
-            if (surface_flags == 0x100000) return 0.71f;
-            if (surface_flags == 0x8000) return 0.40f;
-            if (surface_flags == 0x2000 || surface_flags == 0x800 || surface_flags == 0x1000) return 0.35f;
-        }
-        return 0.31f;
-    }
-    if (surface_flags == 0x400) return 0.30f;
-    if (surface_flags > 0x10) {
-        if (surface_flags == 0x80) return 0.85f;
-        if (surface_flags == 0x100) return 0.45f;
-        if (surface_flags == 0x200) return 0.35f;
-        return 0.31f;
-    }
-    if (surface_flags == 0x10) return 0.90f;
-    switch (surface_flags) {
-    case 1u: return 0.0f; // smooth asphalt
-    case 2u: // curb / rumble strip
-        is_rumble_strip = true;
-        return 0.76f;
-    case 4u: return 0.70f;
-    case 8u: return 0.85f;
-    default: return 0.31f;
+VibrationOutput g_output;
+HdVibrationOutput g_hd_output;
+std::function<bool()> g_hd_present;
+float g_low{},g_high{};   // the last values sent
+VibrationCue g_cue{};     // and their cue (HD frames only)
+unsigned g_since{};       // calls since the last send
+bool g_running{};         // the motors may be on
+unsigned g_idle{};        // host frames since the game's last vibration_set
+unsigned g_pulse{};       // frames left of the VIBRATION On pulse
+unsigned g_ticks{};       // vibration_tick calls (OR2_VIB_TRACE)
+bool hd_active(){return hd_vibration_supported();}
+void send(float low,float high,VibrationCue cue){
+    g_low=low;g_high=high;g_cue=cue;g_since=0;g_running=low>0.f||high>0.f;
+    // Port diagnostic: OR2_VIB_TRACE, each change sent to the motors.
+    if(static const bool trace=std::getenv("OR2_VIB_TRACE")!=nullptr;trace){static unsigned n=0;
+        std::fprintf(stderr,"[vib] %u tick %u idle %u low %.2f high %.2f cue %u\n",++n,g_ticks,g_idle,low,high,unsigned(cue));}
+    if(hd_active())g_hd_output(hd_vibration_frames(low,high,cue));
+    else if(g_output)g_output(low,high);
+}
+// The two bands' frequency factors per cue: {low band, high band}.
+struct CueShape { float low,high; };
+CueShape cue_shape(VibrationCue c){
+    switch(c){
+    case VibrationCue::Engine:return {1.1f,1.f};
+    case VibrationCue::Rough:return {0.8f,1.3f};     // gravel, sand: a coarser grain
+    case VibrationCue::Bump:return {0.6f,0.8f};      // a deep thud
+    case VibrationCue::Impact:return {0.5f,0.7f};    // crashes and walls: the deepest
+    case VibrationCue::Contact:return {0.9f,1.5f};   // scraping a wall or a car
+    case VibrationCue::Gear:return {1.25f,1.1f};     // a short click
+    case VibrationCue::Drift:return {1.f,1.35f};
+    default:return {1.f,1.f};
     }
 }
-
-} // namespace
-
-void update_car_vibration(const outrun::driving::Bytes& car, VibrationState& state, float strength) {
-    static int impact_sustain = 0;
-    static std::int32_t prev_gear = 0;
-    static float prev_speed = 0.0f;
-
-    if (car.size() < 0x1000) {
-        impact_sustain = 0;
-        prev_speed = 0.0f;
-        prev_gear = 0;
-        state.left_motor = 0.0f;
-        state.right_motor = 0.0f;
-        return;
-    }
-
-    const float speed = car.f32(0x1C4);
-
-    float left = 0.0f;
-    float right = 0.0f;
-
-    // 1. Wheel Surface Contact & Road Rumble (when moving)
-    if (speed > 0.001f) {
-        bool is_rumble_strip = false;
-        float max_surface = 0.0f;
-        const bool is_in_air = (car.u32(0x4) & 0x4000) != 0; // car airborne flag
-
-        for (int w = 0; w < 4; ++w) {
-            const std::uint32_t wheel_surf = car.u32(0x24C + w * 4);
-            if (wheel_surf != 0) {
-                float s = eval_surface_vibration(wheel_surf, is_in_air, is_rumble_strip);
-                max_surface = std::max(max_surface, s);
-            }
-        }
-        // Also check global surface type if wheels did not hit special flags
-        if (max_surface < 0.05f) {
-            max_surface = eval_surface_vibration(car.u32(0x5C), is_in_air, is_rumble_strip);
-        }
-
-        // High frequency motor tracks road texture and bumps
-        const float speed_factor = std::min(speed * 0.12f, 0.50f);
-        right = max_surface * speed_factor;
-
-        // Rumble strips / curbs give sharp tactile buzz and slight steer-kick
-        if (is_rumble_strip) {
-            right += (max_surface - 0.5f) * speed * 0.85f;
-            left += 0.20f * speed;
-        }
-
-        // 2. Lateral Force / Drift & Tire Slip
-        const float slip = std::abs(car.f32(0x1D0));
-        const float lat_force = std::abs(car.f32(0x1D4));
-        if (slip > 0.0015f) {
-            left += speed * 0.25f;
-            right += slip * 0.40f;
-        }
-        if (lat_force > 0.1f) {
-            right += std::min(lat_force * 0.15f, 0.25f);
-        }
-    }
-
-    // 3. Gear Shift Haptic Feedback
-    const std::int32_t current_gear = car.i32(0x208);
-    if (current_gear != prev_gear && speed > 0.005f) {
-        prev_gear = current_gear;
-        left += 0.45f;
-        impact_sustain = 4; // sustain shift haptic for 4 frames
-    }
-
-    // 4. Vehicle Collision / Wall Impact / Rebound
-    const float impact_fb = (car.size() > 0xbd4) ? car.f32(0xbd0) : 0.0f;
-    const bool crash_seq = (car.size() > 0x2f4) && ((car.u32(0x2f0) & 3u) != 0u);
-    const bool wall_impact = (car.size() > 4) && ((car.u32(4) & 0x80800000u) != 0u);
-    const float speed_drop = prev_speed - speed;
-    prev_speed = speed;
-
-    if (impact_fb > 0.05f || crash_seq || wall_impact || (speed_drop > 0.08f && speed > 0.03f)) {
-        left += std::max(0.60f, impact_fb);
-        right += 0.40f;
-        impact_sustain = 8; // sustain collision rumble for 8 frames (~130ms)
-    }
-
-    // 5. Engine RPM High-Frequency Buzz (at high revs / redline)
-    const std::int16_t rpm = (car.size() > 0xd36) ? car.i16(0xD34) : 0;
-    if (rpm > 5500) {
-        const float rpm_ratio = std::clamp((rpm - 5500.0f) / 3500.0f, 0.0f, 1.0f);
-        right += 0.08f * rpm_ratio;
-    }
-
-    // 6. Impact Sustain Decay
-    if (speed <= 0.001f && impact_fb <= 0.01f && !crash_seq) {
-        impact_sustain = 0;
-    } else if (impact_sustain > 0) {
-        --impact_sustain;
-        left = std::max(left, 0.40f);
-    }
-
-    // 7. Clamp and Apply Global Strength
-    const float mult = std::clamp(strength, 0.0f, 2.0f);
-    state.left_motor = std::clamp(left * mult, 0.0f, 1.0f);
-    state.right_motor = std::clamp(right * mult, 0.0f, 1.0f);
+// One side: `main` on the side's own band, a share of it on the other; the frequencies rise
+// with the intensity (x0.85 at rest .. x1.15 at full), clamped to the HD Rumble bands.
+HdVibrationFrame side_frame(float main,bool low_side,CueShape s){
+    constexpr float Share=0.4f;
+    const float pitch=0.85f+0.3f*main;
+    HdVibrationFrame f;
+    f.amp_low=low_side?main:main*Share;
+    f.amp_high=low_side?main*Share:main;
+    f.freq_low=main>0.f?std::clamp(HdVibrationLowHz*s.low*pitch,41.f,626.f):HdVibrationLowHz;
+    f.freq_high=main>0.f?std::clamp(HdVibrationHighHz*s.high*pitch,82.f,1252.f):HdVibrationHighHz;
+    return f;
 }
-
-} // namespace outrun::enhancements
+}
+HdVibration hd_vibration_frames(float low,float high,VibrationCue cue){
+    low=std::clamp(low,0.f,1.f);high=std::clamp(high,0.f,1.f);
+    const auto s=cue_shape(cue);
+    return {side_frame(low,true,s),side_frame(high,false,s),cue};
+}
+TriggerRumble hd_trigger_rumble(const HdVibration& v){
+    const float low=std::clamp(v.left.amp_low,0.f,1.f),high=std::clamp(v.right.amp_high,0.f,1.f);
+    switch(v.cue){
+    case VibrationCue::Impact:{const float m=std::max(low,high);return {m,m};}
+    case VibrationCue::Bump:return {low*0.6f,low*0.6f};
+    case VibrationCue::Rough:return {low*0.4f,std::min(1.f,high+low*0.5f)};
+    case VibrationCue::Contact:{const float m=0.5f*std::max(low,high);return {m,m};}
+    case VibrationCue::Gear:return {0.f,std::max(low,0.4f)};
+    case VibrationCue::Drift:return {low*0.5f,0.f};
+    default:return {};
+    }
+}
+void set_vibration_output(VibrationOutput out){
+    if(g_output&&g_running)g_output(0.f,0.f);
+    g_output=std::move(out);g_running=false;g_low=g_high=0.f;g_since=0;
+}
+void set_hd_vibration_output(HdVibrationOutput out,std::function<bool()> present){
+    if(g_hd_output&&g_running)g_hd_output(hd_vibration_frames(0.f,0.f,VibrationCue::None));
+    g_hd_output=std::move(out);g_hd_present=std::move(present);g_running=false;g_low=g_high=0.f;g_since=0;
+}
+bool hd_vibration_supported(){return g_hd_output&&(!g_hd_present||g_hd_present());}
+bool vibration_row_available(){return bool(g_output)||bool(g_hd_output);}
+std::vector<std::string> vibration_choices(int& index){
+    index=tweak_on(Tweak::Vibration)?1:0;
+    return {"Off","On"};
+}
+bool vibration_step(bool next){
+    int index{};const int n=int(vibration_choices(index).size());
+    const int to=index+(next?1:-1);if(to<0||to>=n)return false;
+    vibration_stop();
+    set_tweak(Tweak::Vibration,to!=0);
+    if(to)vibration_pulse();   // On: felt at once
+    const auto& path=tweaks_options_path();
+    if(!path.empty())write_options(path,{{tweak_key(Tweak::Vibration),to?"1":"0"}});
+    return true;
+}
+void vibration_set(float low,float high,VibrationCue cue){
+    if(!tweak_on(Tweak::Vibration)){vibration_stop();return;}
+    const float scale=float(tweak_vibration_strength())/100.f;
+    low=std::clamp(low,0.f,1.f)*scale;high=std::clamp(high,0.f,1.f)*scale;
+    if(!hd_active())cue=VibrationCue::None;   // the motor pads: the speeds alone
+    ++g_since;g_idle=0;g_pulse=0;
+    if(low!=g_low||high!=g_high||cue!=g_cue||(g_running&&g_since>=VibrationRefreshCalls))send(low,high,cue);
+}
+void vibration_stop(){if(g_running||g_low>0.f||g_high>0.f)send(0.f,0.f,VibrationCue::None);}
+void vibration_tick(bool racing){
+    ++g_ticks;
+    if(g_pulse){if(--g_pulse==0u)vibration_stop();return;}
+    if(g_idle<VibrationIdleTicks)++g_idle;
+    if(!racing||g_idle>=VibrationIdleTicks)vibration_stop();
+}
+void vibration_pulse(){
+    if(!tweak_on(Tweak::Vibration)||!vibration_row_available())return;
+    const float v=0.7f*float(tweak_vibration_strength())/100.f;
+    send(v,v,hd_active()?VibrationCue::Bump:VibrationCue::None);g_pulse=VibrationPulseTicks;
+}
+}

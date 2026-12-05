@@ -1,12 +1,32 @@
 # Build outputs
 build/
 build-*/
+build_*/
 deliver/
 release/
 bin/
 obj/
+# CMake / Ninja files generated outside a build directory
+*.ninja
+.ninja_deps
+.ninja_log
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+cmake_install.cmake
+CTestTestfile.cmake
+DartConfiguration.tcl
+compile_commands.json
+Testing/
 *.o
+*.obj
 *.a
+*.pdb
+*.ilk
+*.pch
+*.idb
+*.ipch
+*.tlog/
 *.elf
 *.nro
 *.nso
@@ -16,6 +36,9 @@ obj/
 __pycache__/
 *.pyc
 .DS_Store
+.vs/
+*.suo
+*.vcxproj.user
 
 # Game files and anything made from them: never committed
 *.exe
@@ -35,6 +58,7 @@ runtime-data/
 *.7z
 
 # Local files
+/outrun.psd
 *.log
 options.ini
 retail-root.txt
@@ -43,14 +67,8 @@ retail-root.txt
 # Work files (notes, reports, scratch): never committed
 work/
 
-# Android build outputs & intermediate objects
-*.apk
-*.aab
-.gradle/
-android/.gradle/
-android/build/
-android/app/build/
-android/app/src/main/jniLibs/arm64-v8a/libmain.so
-*.spv
-*.spv.linked*
+# Agent instructions (local)
+AGENTS.md
 
+# Optional owned Xbox disc images must never be published.
+*.[cC][vV][mM]
