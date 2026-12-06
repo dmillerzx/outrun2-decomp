@@ -23,6 +23,7 @@ enum PadButton : std::uint64_t {
 struct PadStick { std::int32_t x{},y{}; };           // -32768..32767, y up
 struct PadSnapshot {
     bool connected{};
+    bool quit_requested{};
     std::uint64_t held{},down{},up{};                 // PadButton bits
     PadStick left,right;
 };

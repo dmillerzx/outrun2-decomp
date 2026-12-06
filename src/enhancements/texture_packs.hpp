@@ -71,6 +71,7 @@ bool arcade_textures_ready(const std::vector<std::string>& names);
 // The same for a whole PMT file (inflated), from any thread (a MODELS switch read ahead).
 std::vector<std::string> arcade_textures_request_pmt(const std::vector<std::uint8_t>& pmt);
 // The packs beside options.ini (tweaks_options_path), listed once.
+void texture_packs_set_launch_folder(const std::string& dir);
 void texture_packs_use_launch_folder();
 // Stop and join background readers/converters before a homebrew loader unmaps the application.
 void texture_packs_shutdown();
@@ -111,6 +112,7 @@ inline bool arcade_texture_converted(std::uint32_t,std::uint32_t,std::uint32_t){
 inline std::vector<std::string> arcade_textures_request(const std::vector<std::pair<const std::uint8_t*,std::size_t>>&){return {};}
 inline bool arcade_textures_ready(const std::vector<std::string>&){return true;}
 inline std::vector<std::string> arcade_textures_request_pmt(const std::vector<std::uint8_t>&){return {};}
+inline void texture_packs_set_launch_folder(const std::string&){}
 inline void texture_packs_use_launch_folder(){}
 inline void texture_packs_shutdown(){}
 inline void texture_packs_select(const std::string&){}

@@ -5,6 +5,9 @@
 namespace outrun::ps5_runtime {
 namespace {struct Output {SDL_AudioDeviceID device{};};}
 Ps5Audio::~Ps5Audio(){close();}
+void Ps5Audio::pause(bool paused){
+    if(auto* o=static_cast<Output*>(impl_))SDL_PauseAudioDevice(o->device,paused?1:0);
+}
 void Ps5Audio::close(){
     auto* o=static_cast<Output*>(impl_);if(o){SDL_ClearQueuedAudio(o->device);SDL_CloseAudioDevice(o->device);delete o;}
     impl_=nullptr;

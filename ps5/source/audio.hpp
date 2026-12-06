@@ -13,6 +13,7 @@ public:
     Ps5Audio& operator=(const Ps5Audio&)=delete;
     bool open(std::string& error);
     bool submit(const std::vector<std::int16_t>& pcm,std::string& error);
+    void pause(bool paused);
     void close();
     std::uint64_t submitted_frames()const{return submitted_;}
     // Stereo frames handed to the service and not yet released, plus frames

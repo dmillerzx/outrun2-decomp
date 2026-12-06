@@ -29,6 +29,7 @@
 #include "system/setup_screen.hpp"
 #include "enhancements/gpu_backend.hpp"
 #include "enhancements/frame_rate.hpp"
+#include "enhancements/texture_packs.hpp"
 #include "enhancements/vibration.hpp"
 #include "enhancements/video.hpp"
 #include "audio.hpp"
@@ -228,6 +229,7 @@ public:
     void cycle_pc_diagnostic() override {}
     void disable_pc_specialised_shaders() override {}
     static std::atomic<bool> g_android_paused_;
+    static std::atomic<bool> g_android_quit_;
 private:
     outrun::ps5_runtime::Ps5Renderer& r_;
     [[maybe_unused]] rt::GameHost& host_;
@@ -235,16 +237,25 @@ private:
     unsigned draw_count_{0};
 };
 std::atomic<bool> AndroidPresenter::g_android_paused_{false};
+std::atomic<bool> AndroidPresenter::g_android_quit_{false};
 
 class AndroidAudioOutput final : public rt::AudioOutput {
 public:
-    bool open(std::string& e) override { return audio_.open(e); }
-    bool submit(const std::vector<std::int16_t>& pcm, std::string& e) override { return audio_.submit(pcm, e); }
-    void close() override { audio_.close(); }
+    bool open(std::string& e) override { paused_.store(false, std::memory_order_release); return audio_.open(e); }
+    bool submit(const std::vector<std::int16_t>& pcm, std::string& e) override {
+        if (paused_.load(std::memory_order_acquire)) return true;
+        return audio_.submit(pcm, e);
+    }
+    void pause(bool paused) {
+        paused_.store(paused, std::memory_order_release);
+        audio_.pause(paused);
+    }
+    void close() override { paused_.store(true, std::memory_order_release); audio_.close(); }
     std::uint64_t submitted_frames() const override { return audio_.submitted_frames(); }
     std::size_t queued_frames() const override { return audio_.queued_frames(); }
 private:
     outrun::ps5_runtime::Ps5Audio audio_;
+    std::atomic<bool> paused_{false};
 };
 
 static bool android_file_exists(const std::string& path) {
@@ -425,6 +436,8 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     }
 
     rt::product() = {"OutRun 2006 Coast 2 Coast", "outrun2006.log"};
+    AndroidPresenter::g_android_quit_.store(false, std::memory_order_release);
+    AndroidPresenter::g_android_paused_.store(false, std::memory_order_release);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) < 0) {
         LOGE("Failed to initialize SDL: %s", SDL_GetError());
@@ -523,7 +536,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
 
     static std::uint64_t last_held = 0;
     outrun::ps5_runtime::Ps5Renderer* active_renderer = nullptr;
-    diag.read_pad = [&controller, &active_renderer] {
+    diag.read_pad = [&controller, &active_renderer, &audio] {
         static std::uint64_t held_keys = 0;
         static std::uint64_t tap_keys = 0;
         auto map_scancode = [](SDL_Scancode sc) -> std::uint64_t {
@@ -544,19 +557,29 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         auto process_events = [&]() {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
-                if (ev.type == SDL_APP_WILLENTERBACKGROUND || ev.type == SDL_APP_DIDENTERBACKGROUND) {
+                if (ev.type == SDL_QUIT || ev.type == SDL_APP_TERMINATING) {
+                    LOGI("Quit event received (type=0x%x): stopping audio and exiting runtime", ev.type);
+                    AndroidPresenter::g_android_quit_.store(true, std::memory_order_release);
+                    AndroidPresenter::g_android_paused_.store(false, std::memory_order_release);
+                    trigger_android_haptics(0.0f, 0.0f, true);
+                    audio.pause(true);
+                } else if (ev.type == SDL_APP_WILLENTERBACKGROUND || ev.type == SDL_APP_DIDENTERBACKGROUND) {
                     if (!AndroidPresenter::g_android_paused_.exchange(true, std::memory_order_acq_rel)) {
-                        LOGI("App entering background: suspending Vulkan surface and haptics");
+                        LOGI("App entering background: suspending Vulkan surface, audio, and haptics");
                         trigger_android_haptics(0.0f, 0.0f, true);
+                        audio.pause(true);
                         if (active_renderer) {
                             outrun::ps5_runtime::ps5_renderer_android_set_paused(*active_renderer, true);
                         }
                     }
                 } else if (ev.type == SDL_APP_WILLENTERFOREGROUND || ev.type == SDL_APP_DIDENTERFOREGROUND) {
                     if (AndroidPresenter::g_android_paused_.exchange(false, std::memory_order_acq_rel)) {
-                        LOGI("App entering foreground: resuming Vulkan surface");
+                        LOGI("App entering foreground: resuming Vulkan surface and audio");
                         if (active_renderer) {
                             outrun::ps5_runtime::ps5_renderer_android_set_paused(*active_renderer, false);
+                        }
+                        if (!AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
+                            audio.pause(false);
                         }
                     }
                 } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
@@ -583,12 +606,17 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         };
         SDL_PumpEvents();
         process_events();
-        while (AndroidPresenter::g_android_paused_.load(std::memory_order_acquire)) {
+        while (AndroidPresenter::g_android_paused_.load(std::memory_order_acquire) &&
+               !AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
             SDL_Delay(20);
             SDL_PumpEvents();
             process_events();
         }
         rt::PadSnapshot p{};
+        p.quit_requested = AndroidPresenter::g_android_quit_.load(std::memory_order_acquire);
+        if (p.quit_requested) {
+            return p;
+        }
 
         // Dynamic controller re-detection if disconnected or initialized late
         if (!controller) {
@@ -719,8 +747,38 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         }
 
         rt::home() = retail_root;
-        diag.save_directory = retail_root + "/SaveGame";
-        LOGI("Selected game root: %s", retail_root.c_str());
+        outrun::enhancements::texture_packs_set_launch_folder(retail_root);
+        bool root_writable = false;
+        {
+            const std::string probe = retail_root + "/.or2_write_test";
+            if (std::FILE* pf = std::fopen(probe.c_str(), "wb")) {
+                std::fclose(pf);
+                std::remove(probe.c_str());
+                root_writable = true;
+            }
+        }
+        if (root_writable || ext_dir.empty()) {
+            diag.save_directory = retail_root + "/SaveGame";
+            diag.options_path = retail_root + "/options.ini";
+        } else {
+            diag.save_directory = ext_dir + "/SaveGame";
+            diag.options_path = ext_dir + "/options.ini";
+            if (!android_file_exists(diag.options_path) && android_file_exists(retail_root + "/options.ini")) {
+                if (std::FILE* src = std::fopen((retail_root + "/options.ini").c_str(), "rb")) {
+                    if (std::FILE* dst = std::fopen(diag.options_path.c_str(), "wb")) {
+                        char buf[4096];
+                        std::size_t n = 0;
+                        while ((n = std::fread(buf, 1, sizeof(buf), src)) > 0) {
+                            std::fwrite(buf, 1, n, dst);
+                        }
+                        std::fclose(dst);
+                    }
+                    std::fclose(src);
+                }
+            }
+            LOGI("Game root is read-only; storing options.ini and SaveGame in %s", ext_dir.c_str());
+        }
+        LOGI("Selected game root: %s (writable=%d)", retail_root.c_str(), int(root_writable));
 
         bool retry_requested = false;
         try {
@@ -802,7 +860,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             video_start.resolution = outrun::enhancements::resolution_at(1080, default_widescreen);
             video_start.antialiasing = outrun::enhancements::Antialiasing::Off;
             video_start.frame_rate = 60;
-            const std::string options_path = retail_root + "/options.ini";
+            const std::string options_path = diag.options_path.empty() ? (retail_root + "/options.ini") : diag.options_path;
             if (std::FILE* opt_f = std::fopen(options_path.c_str(), "rb")) {
                 char line[512]{};
                 while (std::fgets(line, sizeof(line), opt_f)) {

@@ -1085,7 +1085,10 @@ std::size_t texture_packs_file_count(){
 bool arcade_textures_available(){return !g_arcade.empty()||!g_arcade_data.empty();}
 bool arcade_models_available(){return !g_arcade_data.empty();}
 bool arcade_hud_available(){return g_arcade_hud_available;}
+namespace { std::string g_launch_folder; }
+void texture_packs_set_launch_folder(const std::string& dir){g_launch_folder=dir;}
 void texture_packs_use_launch_folder(){
+    if(!g_launch_folder.empty()){texture_packs_set_root(g_launch_folder);return;}
     const auto& options=tweaks_options_path();const auto slash=options.find_last_of("/\\");
     texture_packs_set_root(slash==std::string::npos?std::string("."):options.substr(0,slash));
 }

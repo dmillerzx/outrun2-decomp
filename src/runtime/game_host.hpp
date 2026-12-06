@@ -156,6 +156,8 @@ struct GameHost {
     bool render_worker_ab{};
     // Starts the mixer thread on a platform thread; returns the join (std::thread when unset).
     std::function<std::function<void()>(std::function<void()>)> spawn_audio_thread;
+    // Optional explicit options.ini path (defaults to home() + "/options.ini").
+    std::string options_path;
 };
 // Loads autoplay.txt once (applies nospec=1 to the presenter).
 void ensure_autoplay(GameHost&);

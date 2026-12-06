@@ -1390,7 +1390,7 @@ void input_sample(void* user,pf::NativeInputState& out){
     // Catch-up can sample again before input_continue runs; action remapping
     // must not consume the raw exit chord either.
     const auto exit_mask=PadPlus|PadL|PadR;
-    const bool exit_requested=s.input.exit_requested||s.render_failed||input_replay().exit_requested()||
+    const bool exit_requested=s.input.exit_requested||s.render_failed||pad.quit_requested||input_replay().exit_requested()||
         ((pad.held&exit_mask)==exit_mask&&(pad.down&exit_mask)!=0u)||
         (s.runtime&&pf::native_runtime_quit_requested(*s.runtime))||
         (g_quit_after_samples&&++s.quit_after_count>=g_quit_after_samples)||g_quit_slow_requested;
@@ -1712,7 +1712,8 @@ bool bind_runtime(GameHost& host,pf::NativeRuntimeContext& context,RuntimeBindin
          std::fprintf(stderr,"[x87] %s\n",outrun::driving::x87_golden_summary(outrun::driving::x87_golden_check()).c_str());}
     // The options.ini enhancements (enhancements/tweaks.hpp), skip_logos with them (a press skips the
     // boot logo on screen, boot_logos.hpp). On the host runner OR2_HOST_SPLASH (below) still decides first.
-    enhancements::boot_logos_boot(context,home()+"/options.ini");
+    const std::string opt_path=host.options_path.empty()?(home()+"/options.ini"):host.options_path;
+    enhancements::boot_logos_boot(context,opt_path);
     pf::native_network_set_online_server(enhancements::online_server());   // online_server (tweaks.hpp): the Demonware names' replacement
     // Host test hook: OR2_ONLINE_SERVER replaces it (automated runs point at a local host, so no
     // account is ever created on the real server by a scripted run).
