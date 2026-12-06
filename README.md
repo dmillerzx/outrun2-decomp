@@ -47,8 +47,8 @@
 | Feature | Android Handheld Implementation |
 | :--- | :--- |
 | **Shared Vulkan Renderer & Adreno Fixes** | Built on upstream's shared `src/render/vulkan/` backend with persistent pipeline caching (`OR2_PS5_VK_CACHE`), Adreno `UNORM*255` vertex fallback, and TBDR occlusion & render-pass optimizations |
-| **Sleep/Wake & 60 Hz Frame Pacing** | `recreate_swapchain()` sleep/wake recovery prevents black screens after Android OLED sleep, paired with 60 Hz FIFO frame pacing and `WindowInsetsController` sticky immersive mode |
-| **Zero-Touch & SAF Folder Setup** | Auto-scans `<MicroSD>/ROMs/ports/outrun2006/`, `/sdcard/ROMs/ports/outrun2006/`, and `Android/data/org.outrun2.c2c/files/`, or lets you pick any folder via the in-app **Choose Folder** SAF prompt |
+| **Sleep/Wake, Clean Quit & 60 Hz Frame Pacing** | `recreate_swapchain()` sleep/wake recovery prevents black screens after Android OLED sleep; `SDL_QUIT`/`SDL_APP_TERMINATING` + `Ps5Audio` pause prevent background audio/hangs on quit; 60 Hz FIFO frame pacing and `WindowInsetsController` sticky immersive mode |
+| **Zero-Touch, SAF & Read-Only Storage Fallback** | Auto-scans `<MicroSD>/ROMs/ports/outrun2006/`, `/sdcard/ROMs/ports/outrun2006/`, and `Android/data/org.outrun2.c2c/files/`, or lets you pick any folder via **Choose Folder**; falls back `options.ini` (`hd_pack`) and `SaveGame` to `Android/data/org.outrun2.c2c/files/` when the game root is read-only |
 | **On-Device Executable Verification** | Reads `OR2006C2C.EXE` on-device, verifies every range against SHA-256 hashes (`src/system/exe_image_ranges.inc`), and generates `OR2006C2C.cache` automatically on first launch |
 | **Handheld Controls, Touch & Haptics** | Xbox C2C force-feedback haptics, native `16:9` / `4:3` auto-aspect detection, procedural 3D Xbox ABXY badges, and onscreen touch controls (auto-hidden when a physical gamepad is connected) |
 
