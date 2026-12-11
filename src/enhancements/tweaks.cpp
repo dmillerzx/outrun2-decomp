@@ -65,7 +65,7 @@ bool parse_bool(const std::string& v,bool& out){
 float g_shadow_scale=1.f;
 bool g_sky_glow_fast=false;   // sky_glow=fast
 bool g_countdown_hidden=false;   // disable_countdown_timer=hide
-constexpr GlowQuality DefaultGlowQuality=(OnSwitch||OnAndroid)?GlowQuality::Medium:GlowQuality::High;   // Switch/Android: Medium
+constexpr GlowQuality DefaultGlowQuality=OnSwitch?GlowQuality::Medium:OnAndroid?GlowQuality::Low:GlowQuality::High;   // Switch: Medium, Android: Low for 1080p60 headroom
 GlowQuality g_glow_quality=DefaultGlowQuality;
 bool parse_glow_quality(const std::string& value,GlowQuality& quality){
     const auto v=trim(value);
@@ -105,7 +105,7 @@ constexpr const char* ReflectionRateKey="reflection_update_rate";
 // CAR REFLECTIONS defaults (user 2026-11-30): Max (512, every face) on the desktops and PS5, Medium (256, 2 faces a
 // frame) on the Switch; the Vita keeps the PC's 128 with one face a frame.
 constexpr unsigned DefaultReflectionSize=OnVita?0u:(OnSwitch||OnAndroid)?256u:512u;
-constexpr float DefaultReflectionRate=OnVita?1.f/6.f:(OnSwitch||OnAndroid)?2.f/6.f:1.f;   // Vita: one face a frame
+constexpr float DefaultReflectionRate=(OnVita||OnAndroid)?1.f/6.f:OnSwitch?2.f/6.f:1.f;   // Vita/Android: one face a frame
 unsigned g_reflection_size=DefaultReflectionSize;float g_reflection_rate=DefaultReflectionRate;
 bool g_reflection_size_changed=false;   // REFLECTION SIZE: the cube is made again (tweak_reflection_size_take_change)
 float g_reflection_pending=0.f;

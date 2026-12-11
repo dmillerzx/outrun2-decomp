@@ -191,9 +191,9 @@ public:
         if (now < target_time) {
             std::this_thread::sleep_for(target_time - now);
         }
-        // Pace slightly ahead of 60 Hz (16.5 ms) so VK_PRESENT_MODE_FIFO_KHR vsync
-        // locks cleanly at 60.0 FPS without missing a refresh due to sleep jitter.
-        target_time = std::max(clock::now(), target_time + std::chrono::nanoseconds(16500000));
+        // Pace slightly ahead of 60 Hz (16.0 ms) so VK_PRESENT_MODE_FIFO_KHR vsync
+        // locks cleanly at 60.0 FPS without sleep jitter stealing GPU/acquire margin.
+        target_time = std::max(clock::now(), target_time + std::chrono::nanoseconds(16000000));
 
         auto result = outrun::ps5_runtime::ps5_renderer_draw(r_);
         if (!result) {
