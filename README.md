@@ -90,3 +90,9 @@
 ## Upstream Project & Credits
 
 This Android port is based on **[r4dius/outrun2-decomp](https://github.com/r4dius/outrun2-decomp)**. Upstream decompilation, shared Vulkan renderer architecture, and `OutRun2006Tweaks` integration belong to the upstream contributors and original Sumo Digital / Sega AM2 release.
+
+---
+
+## Support
+
+If this project has been useful to you, you can support ongoing development on [GitHub Sponsors](https://github.com/sponsors/dmillerzx), [Ko-fi](https://ko-fi.com/dmillerzx), or [Buy Me a Coffee](https://buymeacoffee.com/dmillerzx). Totally optional—everything stays free and open source.
