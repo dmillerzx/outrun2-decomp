@@ -19,6 +19,9 @@
   <a href="https://github.com/sponsors/dmillerzx">
     <img src="https://img.shields.io/badge/Sponsor-%40dmillerzx-pink?style=for-the-badge&logo=githubsponsors" alt="Sponsor @dmillerzx">
   </a>
+  <a href="https://droidports.com/games/outrun-2006-coast-2-coast/">
+    <img src="https://img.shields.io/badge/Listed%20on-DroidPorts-2ea44f?style=for-the-badge" alt="Listed on DroidPorts">
+  </a>
   <a href="https://github.com/dmillerzx/outrun2-decomp/issues">
     <img src="https://img.shields.io/github/issues/dmillerzx/outrun2-decomp?style=for-the-badge&color=orange" alt="GitHub Issues">
   </a>
