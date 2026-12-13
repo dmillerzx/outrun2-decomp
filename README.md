@@ -15,6 +15,10 @@
   <a href="https://github.com/dmillerzx/outrun2-decomp/blob/main/LICENSE">
     <img src="https://img.shields.io/github/license/dmillerzx/outrun2-decomp?style=for-the-badge&color=lightgrey" alt="License">
   </a>
+  <img src="https://img.shields.io/badge/Game%20Data-BYOD%20Required-blue?style=for-the-badge" alt="BYOD Required">
+  <a href="https://github.com/sponsors/dmillerzx">
+    <img src="https://img.shields.io/badge/Sponsor-%40dmillerzx-pink?style=for-the-badge&logo=githubsponsors" alt="Sponsor @dmillerzx">
+  </a>
   <a href="https://github.com/dmillerzx/outrun2-decomp/issues">
     <img src="https://img.shields.io/github/issues/dmillerzx/outrun2-decomp?style=for-the-badge&color=orange" alt="GitHub Issues">
   </a>
