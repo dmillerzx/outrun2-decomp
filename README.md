@@ -8,7 +8,13 @@
     <img src="https://img.shields.io/badge/Platform-Android%20arm64--v8a-blue?style=for-the-badge&logo=android" alt="Platform: Android arm64-v8a">
   </a>
   <img src="https://img.shields.io/badge/Graphics-Vulkan%201.1%2B%201080p%2060FPS-red?style=for-the-badge&logo=vulkan" alt="Vulkan 1080p 60FPS">
-  <img src="https://img.shields.io/badge/Updates-Obtainium%20Ready-purple?style=for-the-badge" alt="Obtainium Ready">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/dmillerzx/outrun2-decomp">
+    <img src="https://img.shields.io/badge/Updates-Obtainium%20Ready-purple?style=for-the-badge" alt="Obtainium Ready">
+  </a>
+  <img src="https://img.shields.io/badge/Verified-Retroid%20Pocket%205-blueviolet?style=for-the-badge" alt="Verified on Retroid Pocket 5">
+  <a href="https://github.com/dmillerzx/outrun2-decomp/blob/main/LICENSE">
+    <img src="https://img.shields.io/github/license/dmillerzx/outrun2-decomp?style=for-the-badge&color=lightgrey" alt="License">
+  </a>
   <a href="https://github.com/dmillerzx/outrun2-decomp/issues">
     <img src="https://img.shields.io/github/issues/dmillerzx/outrun2-decomp?style=for-the-badge&color=orange" alt="GitHub Issues">
   </a>
