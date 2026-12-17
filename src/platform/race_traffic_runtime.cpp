@@ -1801,7 +1801,9 @@ std::uint32_t requests_stage_script_4829d0(NativeRuntimeContext& c,PcRaceContext
     guest_put_string(m,Scratch,path);
     if(!service(0x4f12a0u,{Scratch,B+0xa0u,1u,1u}))return 0u;
     const std::uint32_t n=m.u32(B+0x170u)+1u;
-    m.put32(B+0x168u,0xffffffffu);m.put32(B+0x170u,n);m.put32(B+0x100u+n*4u,m.u32(B+0x140u));
+    const std::uint32_t cid=m.u32(B+0x140u);
+    m.put32(B+0x168u,0xffffffffu);m.put32(B+0x170u,n);m.put32(B+0x100u+n*4u,cid);
+    if(n>0u){const std::uint32_t r=B+cid*0x74u;m.put32(r+0x3a20u,0u);m.put32(r+0x3a24u,0u);m.put32(r+0x3a80u,0u);}
     if(m.u32(B+0x68u))m.put32(B+0x5810u,m.u32(B+0x70u));
     {PcRaceCall k{};k.pc=0x482820u;k.ecx=B;(void)bulk_call(m,ctx.service,k,&matrices,&c.event_function36.pc_crt_random_state,&bulk_pure_callees());}
     if(m.u32(B+0x148u))m.put32(B+0x170u,m.u32(B+0x170u)-1u);

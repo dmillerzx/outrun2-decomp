@@ -360,7 +360,9 @@ struct Q {
             call(0x44fe30u,{0x1770u});
         }else banner_4fdf20();
         p32(B+0x150u,0u);
-        p32(stage_rec()+0x3a20u,0u);p32(stage_rec()+0x3a24u,0u);p32(stage_rec()+0x3a80u,0u);
+        if(u32(B+0x170u)>=u32(B+0x16cu)){
+            p32(stage_rec()+0x3a20u,0u);p32(stage_rec()+0x3a24u,0u);p32(stage_rec()+0x3a80u,0u);
+        }
         if(u32(B+0x154u)&&u32(B+0x15cu)==u32(B+0x140u))p32(B+0x160u,u32(B+0x160u)+0x1388u);
         p32(B+0x7678u,0u);pf(B+0x767cu,0.0f);pf(B+0x7680u,0.0f);
     }

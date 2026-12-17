@@ -149,6 +149,7 @@ const char* enhancements_row_label(Row r){
     case Row::Fixes:return "FIXES";case Row::Back:return "BACK";case Row::Reset:return "RESET";
     case Row::Vibration:return "VIBRATION";case Row::VibrationLevel:return "VIBRATION LEVEL";
     case Row::ButtonIcons:return "BUTTON ICONS";
+    case Row::PadLayout:return "PAD LAYOUT";
     case Row::CustomDeadZone:return "DEAD ZONE";case Row::DirectSteering:return "DIRECT STEERING";
     case Row::HudToggle:return "HUD TOGGLE";case Row::Horn:return "HORN";case Row::SmoothViews:return "SMOOTH VIEWS";case Row::CdSwitcher:return "CD SWITCHER";case Row::MenuWrap:return "MAIN MENU WRAP";
     case Row::SkipLogos:return "SKIPPABLE LOGOS";
@@ -214,7 +215,7 @@ std::vector<Row> enhancements_rows(Page p,bool race){
     case Page::Controls:   // after CONFIGURATION and SENSITIVITY
         r={Row::CustomDeadZone,Row::DirectSteering};
         if(vibration_row_available())r.insert(r.end(),{Row::Vibration,Row::VibrationLevel});
-        r.insert(r.end(),{Row::ButtonIcons,Row::Horn});break;
+        r.insert(r.end(),{Row::ButtonIcons,Row::PadLayout,Row::Horn});break;
     case Page::Audio:r={Row::CustomMusic,Row::CdSwitcher,Row::CdTitle,Row::CdShuffle};break;   // the game's AUDIO window
     }
     // RESET (L1 / F1) and BACK are the window's buttons (settings_rows.cpp menu_build), not rows.
@@ -267,7 +268,7 @@ std::vector<std::string> enhancements_page_keys(Page p){
                              "fireworks_fix","z_precision_fix","stable_draw_sort","right_bunki_anim_fix","pegasus_clop_fix",
                              "scenery_behind_fix","water_backdrop_fix","reflection_freeze_fix","course_geometry_fixes","course_texture_fixes"};
     case Page::Controls:return {"steering_dead_zone","steering_curve_bypass","vibration","vibration_strength",
-                                "button_icons","allow_horn"};
+                                "button_icons","pad_layout","allow_horn"};
     case Page::Audio:return {"music_wav","cd_switcher","cd_switcher_title","cd_switcher_shuffle"};
     default:return {};
     }
@@ -288,6 +289,7 @@ std::vector<std::string> enhancements_row_keys(Row r){
     case Row::CustomView:return {"custom_view","custom_view_height","custom_view_distance","custom_view_pitch","custom_view_fov"};
     case Row::CustomDeadZone:return {"steering_dead_zone"};
     case Row::ButtonIcons:return {"button_icons"};
+    case Row::PadLayout:return {"pad_layout"};
     case Row::HdPack:return {"hd_pack"};
     default:if(const auto* t=tweak_row(r))return {tweak_key(t->tweak)};return {};
     }
@@ -392,6 +394,9 @@ std::vector<std::string> enhancements_choices(Row r,int& index){
     case Row::ButtonIcons:
         for(std::size_t i=0;i<IconOptions.size();++i)if(IconOptions[i]==button_icons_option())index=int(i);
         return {"Auto","PlayStation","Xbox","Switch","Vita","Off"};
+    case Row::PadLayout:
+        index=pad_layout_nintendo()?1:0;
+        return {"Xbox","Nintendo"};
     case Row::Textures:   // arcade_textures
         if(enhancements_row_unavailable(r)){index=0;return {"Not Available"};}
         index=tweak_on(Tweak::ArcadeTextures)?1:0;return {"PC","Arcade"};
@@ -538,6 +543,7 @@ bool enhancements_step(Row r,bool next){
     case Row::CarLighting:set_tweak(Tweak::CarLightingPc,to==0);save("car_lighting_pc",to==0?"1":"0");break;   // applied to the loaded cars at once (scene renderer)
     case Row::Models:set_tweak(Tweak::ArcadeModels,to!=0);save("arcade_models",to?"1":"0");arcade_models_changed();break;   // the resident models loaded again (scene renderer)
     case Row::ButtonIcons:set_button_icons_option(IconOptions[std::size_t(to)]);button_icons_request_reload();save("button_icons",IconKeys[to]);break;
+    case Row::PadLayout:pad_layout_set_nintendo(to!=0);save("pad_layout",to!=0?"nintendo":"xbox");break;
     case Row::DebugCourse:set_tweak_debug_course(to-1);save("debug_course",debug_course_key(to-1));break;   // the next Time Attack race
     default:return false;
     }
@@ -615,7 +621,7 @@ std::optional<bool> enhancements_menu_action(std::size_t row,std::uint32_t actio
         if(!reset_press(ResetTarget::Page))return sound();
         if(gd::Built&&(g_page==Page::Diagnostics||g_page==Page::DiagnosticRendering||g_page==Page::DiagnosticPasses||g_page==Page::DiagnosticUpdates||g_page==Page::DiagnosticResources)){gd::preset(0);return sound();}
         tweaks_reset(enhancements_page_keys(g_page));
-        if(g_page==Page::Controls){set_button_icons_option(-1);button_icons_request_reload();}
+        if(g_page==Page::Controls){set_button_icons_option(-1);button_icons_request_reload();pad_layout_set_nintendo(false);}
         return sound();
     case 0:   // confirm: a group, EDIT VIEW
         switch(r){

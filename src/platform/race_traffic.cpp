@@ -1,5 +1,11 @@
 #include "platform/race_traffic.hpp"
 #include "system/dev_hooks.hpp"
+#ifdef __ANDROID__
+#include <android/log.h>
+#define OR2_HEART_LOG(...) __android_log_print(ANDROID_LOG_INFO, "OutRun2006-Android", __VA_ARGS__)
+#else
+#define OR2_HEART_LOG(...) std::fprintf(stderr, __VA_ARGS__)
+#endif
 #include "enhancements/frame_rate.hpp"
 #include "enhancements/object_motion.hpp"
 #include "enhancements/hud_widescreen.hpp"

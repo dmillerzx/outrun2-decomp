@@ -8,6 +8,7 @@
 #include "enhancements/camera_views.hpp"
 #include "enhancements/cd_switcher.hpp"
 #include "enhancements/button_icons.hpp"
+#include "enhancements/pad_layout.hpp"
 #include "enhancements/texture_packs.hpp"   // hd_pack
 #include "enhancements/video.hpp"
 #include <algorithm>
@@ -332,6 +333,7 @@ void tweaks_reset(const std::vector<std::string>& keys){
         else if(key==AnisotropyKey){g_anisotropy=DefaultAnisotropy;out.push_back({key,std::to_string(DefaultAnisotropy)});}
         else if(key==TransparencyKey){g_transparency=transparency_aa_default();out.push_back({key,transparency_aa_key(g_transparency)});}
         else if(key=="button_icons"){set_button_icons_option(-1);out.push_back({key,"auto"});}
+        else if(key=="pad_layout"){pad_layout_set_nintendo(false);out.push_back({key,"xbox"});}
         else if(key=="hd_pack"){texture_packs_select("load");out.push_back({key,"load"});}
         else for(const auto& k:CustomKeys)if(key==k.key){
             static constexpr float Defaults[]{2.f,5.5f,0.f,80.f};   // HEIGHT, DISTANCE, ANGLE, FOV (key_lines)
@@ -382,6 +384,7 @@ void tweaks_load(const std::string& options_path){
         if(key=="cd_switcher_prev_key")(void)parse_key_name(trim(line.substr(eq+1)),cd_switcher_keys().prev);
         if(key=="cd_switcher_pad")(void)parse_cd_switcher_pad(trim(line.substr(eq+1)),cd_switcher_keys().pad);
         {int f;if(key=="button_icons"&&parse_button_icons(line.substr(eq+1),f))set_button_icons_option(f);}
+        if(key=="pad_layout"){const auto v=trim(line.substr(eq+1));if(v=="nintendo"||v=="1")pad_layout_set_nintendo(true);else if(v=="xbox"||v=="0")pad_layout_set_nintendo(false);}
         {std::string h;if(key=="hd_pack"&&parse_hd_pack(line.substr(eq+1),h))texture_packs_select(h);}
     }
     if(g_sky_glow_fast&&!explicit_glow_quality)g_glow_quality=GlowQuality::Low;
@@ -422,6 +425,7 @@ bool is_tweak_option(const std::string& key,const std::string& value){
      if(key=="cd_switcher_next_key"||key=="cd_switcher_prev_key")return parse_key_name(trim(value),d);
      CdSwitcherPad cp;if(key=="cd_switcher_pad")return parse_cd_switcher_pad(trim(value),cp);}
     {int f;if(key=="button_icons")return parse_button_icons(value,f);}
+    if(key=="pad_layout"){const auto v=trim(value);return v=="nintendo"||v=="xbox"||v=="1"||v=="0";}
     if(key=="hd_pack")return parse_hd_pack(value,h);
     return false;
 }
@@ -636,6 +640,7 @@ std::vector<KeyLine> key_lines(){
         b(Tweak::CdSwitcherTitle,"CD switcher: the new track's number and title at the bottom of the screen for 2 seconds (0: no title)."),
         b(Tweak::CdSwitcherShuffle,"CD switcher: the tracks come in an order shuffled at each launch (0: the album order)."),
         {"button_icons","Window key icons as pad buttons from enhancements/buttons/<ps|xbox|switch|vita>/<button>.png: auto (the platform), ps, xbox, switch, vita or off (the PC's keys).","auto",true},
+        {"pad_layout","Controller face button layout: xbox (A/B/X/Y as Xbox) or nintendo (swaps A/B and X/Y for Switch/Retroid Nintendo-style labels).","xbox",true},
         b(Tweak::FileLoadSliceFix,"Loading workers stop once their files are done (0: as the PC)."),
         b(Tweak::PegasusClopFix,"The Pegasus stop also stops its hoof sound loop (0: as the PC)."),
         b(Tweak::RightBunkiAnimFix,"Animations at right-hand forks no longer show their back faces (0: as the PC)."),

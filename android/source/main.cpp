@@ -32,6 +32,8 @@
 #include "enhancements/texture_packs.hpp"
 #include "enhancements/vibration.hpp"
 #include "enhancements/video.hpp"
+#include "enhancements/pad_layout.hpp"
+#include <sys/system_properties.h>
 #include "audio.hpp"
 #include "renderer.hpp"
 #include "render/vulkan/vk_context.hpp"
@@ -662,10 +664,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             p.right.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), kDeadzone10Pct);
             p.right.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), kDeadzone10Pct);
 
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) held |= rt::PadA;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) held |= rt::PadB;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) held |= rt::PadX;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y)) held |= rt::PadY;
+            const bool nintendo_pad = outrun::enhancements::pad_layout_nintendo();
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) held |= nintendo_pad ? rt::PadB : rt::PadA;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) held |= nintendo_pad ? rt::PadA : rt::PadB;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) held |= nintendo_pad ? rt::PadY : rt::PadX;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y)) held |= nintendo_pad ? rt::PadX : rt::PadY;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) held |= rt::PadL;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) held |= rt::PadR;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START)) held |= rt::PadPlus;
@@ -719,6 +722,13 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         const std::string vk_cache_dir = (internal_dir && *internal_dir) ? std::string(internal_dir) : ext_dir;
         const std::string vk_cache_path = vk_cache_dir + "/vulkan-pipelines.cache";
         setenv("OR2_PS5_VK_CACHE", vk_cache_path.c_str(), 1);
+        {
+            char heart_prop[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.or2.heart", heart_prop) > 0 && heart_prop[0] == '1') {
+                setenv("OR2_HEART_DEBUG", "1", 1);
+                LOGI("OR2_HEART_DEBUG=1 enabled via debug.or2.heart");
+            }
+        }
         LOGI("Vulkan pipeline cache path: %s", vk_cache_path.c_str());
     }
 

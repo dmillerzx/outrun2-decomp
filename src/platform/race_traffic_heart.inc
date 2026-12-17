@@ -48,11 +48,12 @@
     std::uint32_t ha_level(){return call(0x44c940u,{u32(player()+0x68)});}
     // 45AFB0(n): n hearts lost: the level record +34 and 7F23C4 (10000 a heart).
     void hearts_lost_45afb0(std::uint32_t n){
+        if(std::getenv("OR2_HEART_DEBUG"))OR2_HEART_LOG("[heart-lost] n=%u kind=%u before=%d\n",n,u32(0x7f2428u),i32(0x7f23c4u));
         const std::uint32_t r=0x7f2548u+ha_level()*0x44u;
         p32(r+0x34,u32(r+0x34)-n);
         p32(0x7f23c4u,u32(0x7f23c4u)+n*0xffffd8f0u);
     }
-    void score_take(std::uint32_t v){const std::uint32_t c=u32(0x7f23c4u);p32(0x7f1c80u,c);p32(0x7f23c4u,c-v);}
+    void score_take(std::uint32_t v){const std::uint32_t c=u32(0x7f23c4u);if(std::getenv("OR2_HEART_DEBUG")&&v>0)OR2_HEART_LOG("[heart-take] v=%u kind=%u before=%d\n",v,u32(0x7f2428u),std::int32_t(c));p32(0x7f1c80u,c);p32(0x7f23c4u,c-v);}
     void inc32(std::uint32_t a){p32(a,u32(a)+1u);}
     // 45E2F0(table esi): the request's common scoring (table: +0 crash, +4 overtaken, +8 slip,
     // +C wreck, +10 per clean wheel, +14 spin). EDI = [799D18], the player car.

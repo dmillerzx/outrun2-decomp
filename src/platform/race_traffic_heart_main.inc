@@ -202,7 +202,7 @@
     }
     // The set-up of the request just started (464350 table 464CB8 / 464CF8 by 7F2428).
     void request_setup(std::uint32_t r){
-        if(OR2_ENV_ON("OR2_HEART_DEBUG"))std::fprintf(stderr,"[heart-request] kind=%u sections=%u..%u\n",u32(0x7f2428u),u16(r),u16(r+2));
+        if(std::getenv("OR2_HEART_DEBUG"))OR2_HEART_LOG("[heart-request] kind=%u sections=%u..%u score=%d\n",u32(0x7f2428u),u16(r),u16(r+2),i32(0x7f23c4u));
         static constexpr std::uint8_t B[26]{0,15,1,15,15,15,2,3,4,5,15,6,15,15,7,8,9,10,11,12,13,14,1,4,3,9};
         const std::uint32_t q=u32(0x7f2428u);
         const std::uint32_t b=q<=0x19u?B[q]:15u;
@@ -388,6 +388,14 @@
         if((u32(0x7d39f0u)>>1)&1u)course_objects_45db70();
         if(u32(pl+0x5c))p32(0x7f8b34u,u32(0x7f8b34u)+1u);
         request_update();
+        if(std::getenv("OR2_HEART_DEBUG")){
+            static std::uint32_t last_q=0xffffffffu;static std::int32_t last_s=0;
+            const std::uint32_t cur_q=u32(0x7f2428u);const std::int32_t cur_s=i32(0x7f23c4u);
+            if(cur_q!=last_q||cur_s<last_s){
+                OR2_HEART_LOG("[heart-state] stage=%u q=%u score=%d->%d\n",u32(pl+0x68),cur_q,last_s,cur_s);
+            }
+            last_q=cur_q;last_s=cur_s;
+        }
         const std::int32_t edi=i32(0x7f23c4u);
         std::int32_t esi=i32(0x7f1c80u);
         p32(0x7f1cacu,edi==esi?0u:(edi>esi?1u:0xffffffffu));

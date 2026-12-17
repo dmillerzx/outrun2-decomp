@@ -28,7 +28,7 @@ std::optional<EnhancementsRow> enhancement(std::string_view id){
         for(unsigned i=0;i<=unsigned(EnhancementsRow::SmallObjects);++i){const auto r=EnhancementsRow(i);
             if(r>=EnhancementsRow::PackSlot0&&r<=EnhancementsRow::PackSlot7)continue;
             rows.emplace_back(slug(enhancements_row_label(r)),r);}
-        for(auto r:{EnhancementsRow::UnlockCars,EnhancementsRow::UnlockCourses})rows.emplace_back(slug(enhancements_row_label(r)),r);
+        for(auto r:{EnhancementsRow::UnlockCars,EnhancementsRow::UnlockCourses,EnhancementsRow::PadLayout})rows.emplace_back(slug(enhancements_row_label(r)),r);
         // Authored ids kept when a row's label changed (the layouts in assets/enhancements/menu-layouts
         // name the row, not its text): MENU WRAP became MAIN MENU WRAP (2026-11-29) and the Interface
         // page threw "Unbound authored menu entry" as it opened, in a race too.

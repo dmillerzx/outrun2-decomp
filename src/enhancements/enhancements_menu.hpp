@@ -69,6 +69,7 @@ enum class EnhancementsRow : std::uint8_t {
     DiagResource0, DiagResource1, DiagResource2, DiagResource3, DiagResource4, DiagResource5, DiagResource6, DiagResource7, DiagResource8,
     DiagSceneryOcclusion, DiagVehicleLod, DiagBloomFusion, DiagBloomOnePass, DiagSmallScenery, DiagSmallCars, DiagQueryNewest,
     UnlockCars, UnlockCourses,
+    PadLayout,
 
 };
 // The window's state: Build / Restore are done by its next display (settings_rows.cpp).
