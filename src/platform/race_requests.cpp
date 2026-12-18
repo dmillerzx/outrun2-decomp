@@ -6,6 +6,12 @@
 #include <cstring>
 #include <string>
 #include <stdexcept>
+#ifdef __ANDROID__
+#include <android/log.h>
+#define OR2_C2C_LOG(...) do{if(std::getenv("OR2_HEART_DEBUG"))__android_log_print(ANDROID_LOG_INFO,"OutRun2006-Android",__VA_ARGS__);}while(0)
+#else
+#define OR2_C2C_LOG(...) do{if(std::getenv("OR2_HEART_DEBUG"))std::fprintf(stderr,__VA_ARGS__);}while(0)
+#endif
 namespace outrun::platform {
 namespace {
 using driving::X87;
@@ -360,6 +366,9 @@ struct Q {
             call(0x44fe30u,{0x1770u});
         }else banner_4fdf20();
         p32(B+0x150u,0u);
+        OR2_C2C_LOG("[c2c-stage-end] s16c=%u s170=%u cid=%u rec3a20=%u tot57fc=%u pts580c=%u miles84bcf8=%u\n",
+                    u32(B+0x16cu),u32(B+0x170u),u32(B+0x140u),u32(stage_rec()+0x3a20u),
+                    u32(B+0x57fcu),u32(B+0x580cu),u32(0x84bcf8u));
         if(u32(B+0x170u)>=u32(B+0x16cu)){
             p32(stage_rec()+0x3a20u,0u);p32(stage_rec()+0x3a24u,0u);p32(stage_rec()+0x3a80u,0u);
         }
@@ -462,6 +471,15 @@ struct Q {
         p32(B+0x5800u,u32(B+0x5800u)+std::uint32_t(step*sign));
         if(sign>=0)call(0x424940u,{0xd5u});
         else{
+            static std::uint32_t last_log_tot=0xffffffffu;
+            const std::uint32_t tot=u32(B+0x57fcu),shown=u32(B+0x5800u);
+            if(tot!=last_log_tot){
+                last_log_tot=tot;
+                OR2_C2C_LOG("[c2c-drain] tot57fc=%u shown5800=%u s16c=%u s170=%u slot0=%u cur_rec=%u\n",
+                            tot,shown,u32(B+0x16cu),u32(B+0x170u),
+                            u32(B+u32(B+0x100u)*0x74u+0x3a20u),
+                            u32(B+u32(B+0x100u+u32(B+0x16cu)*4u)*0x74u+0x3a20u));
+            }
             call(0x424940u,{0xd4u});
             if(u32(B+0x6190u)==0xffffffffu){
                 // This alert belongs to the passenger score panel, unlike
@@ -698,7 +716,10 @@ struct Q {
     void penalty(std::int32_t amount){
         total_4ff5a0();
         const std::uint32_t at=B+u32(B+0x100u+u32(B+0x16cu)*4u)*0x74u+0x3a20u;
-        if(std::int32_t(u32(B+0x57fcu))>amount)p32(at,u32(at)-std::uint32_t(amount));else p32(at,0u);
+        const std::uint32_t before=u32(at);
+        if(std::int32_t(u32(B+0x57fcu))>amount)p32(at,before-std::uint32_t(amount));else p32(at,0u);
+        if(before!=u32(at))OR2_C2C_LOG("[c2c-penalty] amt=%d s16c=%u before=%u after=%u tot57fc=%u\n",
+                                       amount,u32(B+0x16cu),before,u32(at),u32(B+0x57fcu));
     }
     // 4FB390(row) (each frame): the player's driving rated for the current row (types 3..5 with a
     // rating table [+58]+C: its +0 / +4 / +8 / +C / +10 / +14 weights into the row's rating +2C,
@@ -730,7 +751,9 @@ struct Q {
                     }else{
                         total_4ff5a0();
                         const std::uint32_t at=B+u32(B+0x100u+u32(B+0x16cu)*4u)*0x74u+0x3a20u;
-                        if(std::int32_t(u32(B+0x57fcu))>0x32)p32(at,u32(at)-0x32u);else p32(at,0u);
+                        const std::uint32_t before=u32(at);
+                        if(std::int32_t(u32(B+0x57fcu))>0x32)p32(at,before-0x32u);else p32(at,0u);
+                        OR2_C2C_LOG("[c2c-crash-pen] s16c=%u before=%u after=%u flags=0x%08x\n",u32(B+0x16cu),before,u32(at),flags);
                         voice(0x150u);
                     }
                     result=1u;
@@ -746,7 +769,9 @@ struct Q {
                         }else{
                             total_4ff5a0();
                             const std::uint32_t at=B+u32(B+0x100u+u32(B+0x16cu)*4u)*0x74u+0x3a20u;
-                            if(std::int32_t(u32(B+0x57fcu))>0x14)p32(at,u32(at)-0x14u);else p32(at,0u);
+                            const std::uint32_t before=u32(at);
+                            if(std::int32_t(u32(B+0x57fcu))>0x14)p32(at,before-0x14u);else p32(at,0u);
+                            OR2_C2C_LOG("[c2c-hit-pen] s16c=%u before=%u after=%u flags=0x%08x\n",u32(B+0x16cu),before,u32(at),flags);
                             voice(0x14cu);
                         }
                     }
@@ -5874,8 +5899,18 @@ struct Q {
             headline_move(c,0x5e0c78u,0xc2480000u,0x3e4ccccdu);headline_move(d,0x5e0c78u,0xc2480000u,0x3e4ccccdu);
             p32(B+0x759cu,2u);return;
         case 3:
+            if(u32(a+8u)!=0xffffffffu||u32(b+8u)!=0xffffffffu){
+                call(0x465250u,{},a);call(0x465250u,{},b);
+                call(0x465970u,{},c);call(0x465970u,{},d);
+                call(0x465310u,{0x3f800000u,0x3f800000u,0u,0u},c);call(0x465310u,{0x3f800000u,0x3f800000u,0u,0u},d);
+            }
             headline_move(c,0x5e0c88u,0xc2c80000u,0x3f000000u);headline_move(d,0x5e0c88u,0xc2c80000u,0x3f000000u);return;
         case 4:{
+            if(u32(a+8u)!=0xffffffffu||u32(b+8u)!=0xffffffffu){
+                call(0x465250u,{},a);call(0x465250u,{},b);
+                call(0x465970u,{},c);call(0x465970u,{},d);
+                call(0x465310u,{0x3f800000u,0x3f800000u,0u,0u},c);call(0x465310u,{0x3f800000u,0x3f800000u,0u,0u},d);
+            }
             if(u32(B+0x188u)){
                 if(u32(B+0x5b50u)!=0xffffffffu&&!u32(B+0x5b68u))call(0x465290u,{1u},c);
                 if(u32(B+0x5bf0u)!=0xffffffffu&&!u32(B+0x5c08u))call(0x465290u,{1u},d);
@@ -5893,6 +5928,7 @@ struct Q {
             call(0x465770u,{(((l&0xffu)|(l<<8))<<8)|0xff0000ffu},c);
             return;}
         case 5:
+            call(0x465250u,{},a);call(0x465250u,{},b);
             call(0x465250u,{},c);call(0x465250u,{},d);p32(B+0x759cu,5u);return;
         default:return;
         }

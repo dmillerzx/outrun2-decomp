@@ -17,6 +17,14 @@
 #include <utility>
 #include <map>
 #include <set>
+#include <cstdio>
+#include <cstdlib>
+#ifdef __ANDROID__
+#include <android/log.h>
+#define OR2_RT_LOG(...) do{if(std::getenv("OR2_HEART_DEBUG"))__android_log_print(ANDROID_LOG_INFO,"OutRun2006-Android",__VA_ARGS__);}while(0)
+#else
+#define OR2_RT_LOG(...) do{if(std::getenv("OR2_HEART_DEBUG"))std::fprintf(stderr,__VA_ARGS__);}while(0)
+#endif
 #include "platform/translated_crt.hpp"   // the request manager's heap
 #include "system/exe_image.hpp"           // the request manager's .data 64F000
 #include "platform/title_owner.hpp"          // 465160 sprite resources (request objects)
@@ -1785,10 +1793,16 @@ std::uint32_t requests_stage_script_4829d0(NativeRuntimeContext& c,PcRaceContext
             std::uint32_t id;std::memcpy(&id,tables.primary[i].data,4);return id;}
         throw TrafficUnported(0x4829d0u,"stage descriptor token not in the course tables");};
     if(m.u32(B+0x168u)==0xffffffffu){
-        std::uint32_t key=0xfu;if(rt.selected_copy_active)std::memcpy(&key,rt.selected_7d30a8.data()+4u,4);   // 44C830
+        const std::uint32_t sel=(m.mapped(0x7d3188u,4u)?m.u32(0x7d3188u):0u);
+        std::uint32_t key=0xfu;
+        if(sel&&m.mapped(sel+4u,4u))key=m.u32(sel+4u);
+        else if(rt.selected_copy_active)std::memcpy(&key,rt.selected_7d30a8.data()+4u,4);   // 44C830
         m.put32(B+0x13cu,key);
         if(key==0xfu){std::uint32_t k2;std::memcpy(&k2,rt.selected_7d2de0.data()+4u,4);m.put32(B+0x13cu,k2);m.put32(B+0x140u,course_id(rt.selected_7d2de0));}
-        else m.put32(B+0x140u,course_id(rt.selected_7d30a8));
+        else{
+            const std::uint32_t desc=(sel&&m.mapped(sel+0x14u,4u))?m.u32(sel+0x14u):0u;
+            m.put32(B+0x140u,(desc&&m.mapped(desc,4u))?m.u32(desc):course_id(rt.selected_7d30a8));
+        }
     }else{
         const std::uint32_t v=m.u32(B+0x168u);
         m.put32(B+0x13cu,v);m.put32(B+0x16cu,service(0x44c940u,{v})-1u);
@@ -1802,8 +1816,11 @@ std::uint32_t requests_stage_script_4829d0(NativeRuntimeContext& c,PcRaceContext
     if(!service(0x4f12a0u,{Scratch,B+0xa0u,1u,1u}))return 0u;
     const std::uint32_t n=m.u32(B+0x170u)+1u;
     const std::uint32_t cid=m.u32(B+0x140u);
+    const std::uint32_t prev_cid0=m.u32(B+0x100u);
+    const std::uint32_t r=B+cid*0x74u;
+    OR2_RT_LOG("[c2c-script] n=%u s16c=%u cid=%u prev_cid0=%u r3a20_before=%u f148=%u\n",
+               n,m.u32(B+0x16cu),cid,prev_cid0,m.u32(r+0x3a20u),m.u32(B+0x148u));
     m.put32(B+0x168u,0xffffffffu);m.put32(B+0x170u,n);m.put32(B+0x100u+n*4u,cid);
-    if(n>0u){const std::uint32_t r=B+cid*0x74u;m.put32(r+0x3a20u,0u);m.put32(r+0x3a24u,0u);m.put32(r+0x3a80u,0u);}
     if(m.u32(B+0x68u))m.put32(B+0x5810u,m.u32(B+0x70u));
     {PcRaceCall k{};k.pc=0x482820u;k.ecx=B;(void)bulk_call(m,ctx.service,k,&matrices,&c.event_function36.pc_crt_random_state,&bulk_pure_callees());}
     if(m.u32(B+0x148u))m.put32(B+0x170u,m.u32(B+0x170u)-1u);
