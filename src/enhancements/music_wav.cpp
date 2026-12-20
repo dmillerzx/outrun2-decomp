@@ -17,22 +17,35 @@ std::int16_t sample(const std::vector<std::uint8_t>& f,const WavInfo& w,std::siz
 bool music_wav_parse(const std::vector<std::uint8_t>& f,WavInfo& w){
     w=WavInfo{};
     if(f.size()<12||std::memcmp(f.data(),"RIFF",4)||std::memcmp(f.data()+8,"WAVE",4))return false;
-    bool fmt=false;
+    bool fmt=false,data=false;
     for(std::size_t o=12;o+8<=f.size();){
         const std::uint32_t size=u32(f,o+4);const std::size_t body=o+8;
-        if(!std::memcmp(f.data()+o,"fmt ",4)&&size>=16&&body+size<=f.size()){
+        if(body+size>f.size())return false;
+        if(!std::memcmp(f.data()+o,"fmt ",4)&&size>=16){
             w.format=u16(f,body);w.channels=u16(f,body+2);w.rate=u32(f,body+4);w.bits=u16(f,body+14);
             if(w.format==0xfffeu&&size>=26)w.format=u16(f,body+24);   // WAVE_FORMAT_EXTENSIBLE: the sub-format
             fmt=true;
-        }else if(!std::memcmp(f.data()+o,"data",4)){
-            w.data=body;w.size=std::min<std::size_t>(size,f.size()-body);break;
+        }else if(!std::memcmp(f.data()+o,"data",4)&&!data){
+            w.data=body;w.size=std::min<std::size_t>(size,f.size()-body);data=true;
+        }else if(!std::memcmp(f.data()+o,"smpl",4)&&size>=60){
+            const std::uint32_t loops=u32(f,body+28);
+            if(loops>0){
+                const std::uint32_t start=u32(f,body+36+8);
+                const std::uint32_t end=u32(f,body+36+12);
+                if(end>=start){w.loop_start=start;w.loop_end=std::uint64_t(end)+1u;w.has_loop_start=true;}
+            }
         }
-        if(body+size>f.size())return false;
         o=body+size+(size&1u);
     }
     const bool pcm=(w.format==1u&&(w.bits==16u||w.bits==24u))||(w.format==3u&&w.bits==32u);
-    if(!fmt||!w.size||!pcm||w.channels<1||w.channels>2||w.rate<8000||w.rate>192000)return false;
-    w.size-=w.size%(w.channels*w.bits/8u);
+    if(!fmt||!data||!w.size||!pcm||w.channels<1||w.channels>2||w.rate<8000||w.rate>192000)return false;
+    const std::size_t frame_bytes=w.channels*w.bits/8u;
+    w.size-=w.size%frame_bytes;
+    const std::uint64_t total_frames=w.size/frame_bytes;
+    if(w.has_loop_start){
+        if(w.loop_start>=total_frames){w.has_loop_start=false;w.loop_start=0;w.loop_end=0;}
+        else if(w.loop_end==0||w.loop_end>total_frames)w.loop_end=total_frames;
+    }
     return w.size!=0;
 }
 std::size_t music_wav_decode(const std::vector<std::uint8_t>& f,const WavInfo& w,std::size_t at,std::size_t frames,

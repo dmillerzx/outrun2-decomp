@@ -11,7 +11,7 @@
 
 namespace outrun::enhancements {
 // A RIFF WAVE file's PCM: 16 / 24-bit integer or 32-bit float, mono or stereo, 8..192 kHz.
-struct WavInfo { std::uint32_t rate{},channels{},bits{},format{}; std::size_t data{},size{}; };
+struct WavInfo { std::uint32_t rate{},channels{},bits{},format{}; std::size_t data{},size{}; std::uint64_t loop_start{},loop_end{}; bool has_loop_start{}; };
 bool music_wav_parse(const std::vector<std::uint8_t>& file,WavInfo& out);
 // Up to `frames` frames from the data byte offset `at`, appended as interleaved stereo 16-bit;
 // returns the offset after them.

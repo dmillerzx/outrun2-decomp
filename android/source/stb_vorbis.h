@@ -20,9 +20,18 @@ typedef struct {
    int max_frame_size;
 } stb_vorbis_info;
 
+typedef struct {
+   char *vendor;
+   int comment_list_length;
+   char **comment_list;
+} stb_vorbis_comment;
+
 extern stb_vorbis * stb_vorbis_open_memory(const unsigned char *data, int len, int *error, const stb_vorbis_alloc *alloc_buffer);
 extern stb_vorbis_info stb_vorbis_get_info(stb_vorbis *f);
+extern stb_vorbis_comment stb_vorbis_get_comment(stb_vorbis *f);
+extern unsigned int stb_vorbis_stream_length_in_samples(stb_vorbis *f);
 extern int stb_vorbis_get_samples_short_interleaved(stb_vorbis *f, int channels, short *buffer, int num_shorts);
+extern int stb_vorbis_seek(stb_vorbis *f, unsigned int sample_number);
 extern int stb_vorbis_seek_start(stb_vorbis *f);
 extern void stb_vorbis_close(stb_vorbis *f);
 

@@ -41,6 +41,57 @@ struct Bits {
     std::size_t offset()const{return at-std::size_t(count/8);}
 };
 std::uint32_t be(const std::vector<std::uint8_t>& f,std::size_t o,int n){std::uint32_t v=0;for(int i=0;i<n;++i)v=v<<8|f[o+i];return v;}
+std::uint32_t le32(const std::vector<std::uint8_t>& f,std::size_t o){
+    return std::uint32_t(f[o])|std::uint32_t(f[o+1])<<8|std::uint32_t(f[o+2])<<16|std::uint32_t(f[o+3])<<24;}
+bool tag_eq(const char* s,std::size_t n,const char* k){
+    for(std::size_t i=0;i<n;++i){
+        if(!k[i])return false;
+        const char a=(s[i]>='a'&&s[i]<='z')?char(s[i]-'a'+'A'):s[i];
+        if(a!=k[i])return false;
+    }
+    return k[n]=='\0';
+}
+bool parse_u64_tag(const char* s,std::size_t n,std::uint64_t& out){
+    if(n==0)return false;
+    std::uint64_t v=0;
+    for(std::size_t i=0;i<n;++i){
+        if(s[i]<'0'||s[i]>'9')return false;
+        v=v*10u+std::uint64_t(s[i]-'0');
+    }
+    out=v;return true;
+}
+void parse_vorbis_comments(const std::vector<std::uint8_t>& f,std::size_t body,std::size_t length,FlacInfo& info){
+    if(length<8u)return;
+    const std::size_t end=body+length;
+    std::size_t p=body;
+    const std::uint32_t vlen=le32(f,p);p+=4u;
+    if(vlen>end-p||end-p-vlen<4u)return;
+    p+=vlen;
+    const std::uint32_t count=le32(f,p);p+=4u;
+    std::uint64_t start=0,loop_end=0,loop_len=0;
+    bool has_start=false,has_end=false,has_len=false;
+    for(std::uint32_t i=0;i<count;++i){
+        if(end-p<4u)break;
+        const std::uint32_t clen=le32(f,p);p+=4u;
+        if(clen>end-p)break;
+        const char* s=reinterpret_cast<const char*>(f.data()+p);
+        p+=clen;
+        const char* eq=static_cast<const char*>(std::memchr(s,'=',clen));
+        if(!eq)continue;
+        const std::size_t kn=std::size_t(eq-s),vn=clen-kn-1u;
+        const char* val=eq+1;
+        std::uint64_t num=0;
+        if(tag_eq(s,kn,"LOOPSTART")&&parse_u64_tag(val,vn,num)){start=num;has_start=true;}
+        else if(tag_eq(s,kn,"LOOPEND")&&parse_u64_tag(val,vn,num)){loop_end=num;has_end=true;}
+        else if(tag_eq(s,kn,"LOOPLENGTH")&&parse_u64_tag(val,vn,num)){loop_len=num;has_len=true;}
+    }
+    if(has_start){
+        info.loop_start=start;
+        info.has_loop_start=true;
+        if(has_end&&loop_end>start)info.loop_end=loop_end;
+        else if(has_len&&loop_len>0u)info.loop_end=start+loop_len;
+    }
+}
 
 bool residual(Bits& b,std::uint32_t block,std::uint32_t order,std::int32_t* out){
     const std::uint32_t method=b.u(2);if(method>1u)return false;
@@ -162,11 +213,17 @@ bool music_flac_parse(const std::vector<std::uint8_t>& f,FlacInfo& info){
             info.rate=std::uint32_t(packed>>44);info.channels=std::uint32_t(packed>>41&7u)+1u;
             info.bits=std::uint32_t(packed>>36&31u)+1u;info.samples=packed&0xfffffffffull;
             streaminfo=true;
+        }else if((head&0x7fu)==4u){
+            parse_vorbis_comments(f,body,length,info);
         }
         o=body+length;
         if(head&0x80u)break;
     }
     if(!streaminfo||info.channels>2u||info.rate<8000u||info.rate>192000u||info.bits<4u||info.bits>32u)return false;
+    if(info.has_loop_start){
+        if(info.samples>0u&&info.loop_start>=info.samples){info.has_loop_start=false;info.loop_start=0;info.loop_end=0;}
+        else if(info.samples>0u&&info.loop_end>info.samples)info.loop_end=info.samples;
+    }
     info.first=o;info.size=f.size();
     return o<f.size();
 }
