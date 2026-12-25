@@ -20,12 +20,15 @@
 
 #include "runtime/game_host.hpp"
 #include "platform/pc_input_devices.hpp"
+#include "platform/pc_network.hpp"
 #include "platform/pc_scene_renderer.hpp"
 #include "platform/native_runtime.hpp"
 #include "platform/retail_asset_store.hpp"
 #include "setup_display.hpp"
+#include "pack_http.hpp"
 #include "system/exe_image.hpp"
 #include "system/files.hpp"
+#include "system/network_bsd.hpp"
 #include "system/setup_screen.hpp"
 #include "enhancements/gpu_backend.hpp"
 #include "enhancements/frame_rate.hpp"
@@ -438,6 +441,8 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     }
 
     rt::product() = {"OutRun 2006 Coast 2 Coast", "outrun2006.log"};
+    outrun::platform::native_network_set_platform(outrun::platform::pc_network_bsd_platform());
+    outrun::android_runtime::pack_http_install();
     AndroidPresenter::g_android_quit_.store(false, std::memory_order_release);
     AndroidPresenter::g_android_paused_.store(false, std::memory_order_release);
 
@@ -757,7 +762,6 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         }
 
         rt::home() = retail_root;
-        outrun::enhancements::texture_packs_set_launch_folder(retail_root);
         bool root_writable = false;
         {
             const std::string probe = retail_root + "/.or2_write_test";
@@ -768,9 +772,16 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             }
         }
         if (root_writable || ext_dir.empty()) {
+            outrun::enhancements::texture_packs_set_launch_folder(retail_root);
             diag.save_directory = retail_root + "/SaveGame";
             diag.options_path = retail_root + "/options.ini";
         } else {
+            bool has_root_packs = false;
+            if (DIR* pdir = opendir((retail_root + "/packs").c_str())) {
+                closedir(pdir);
+                has_root_packs = true;
+            }
+            outrun::enhancements::texture_packs_set_launch_folder(has_root_packs ? retail_root : ext_dir);
             diag.save_directory = ext_dir + "/SaveGame";
             diag.options_path = ext_dir + "/options.ini";
             if (!android_file_exists(diag.options_path) && android_file_exists(retail_root + "/options.ini")) {

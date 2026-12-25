@@ -58,6 +58,7 @@ set(OR2_PLATFORM_GLUE
     "${OR2_ROOT}/src/render/d3d9_relay.cpp"
     "${OR2_ROOT}/ps5/source/sdl_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/source/stb_vorbis.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/pack_http.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/source/main.cpp"
 )
 

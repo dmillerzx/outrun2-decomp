@@ -16,6 +16,9 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import org.libsdl.app.SDLActivity;
 
@@ -28,6 +31,78 @@ public class OutRunActivity extends SDLActivity {
 
     /** Pushes the onscreen-controls PadButton mask to native (see android/source/main.cpp). */
     public static native void nativeSetTouch(long mask);
+
+    /** Streams a chunk of an in-app HD pack HTTP GET response back to native pack_http.cpp. */
+    public static native boolean nativeHttpChunk(long nativeCtx, byte[] data, int len, long total);
+
+    /**
+     * Synchronous HTTP/HTTPS GET used by enhancements/pack_download.cpp on its worker thread.
+     * Follows up to 10 redirects (including HTTP <-> HTTPS). Returns null on HTTP 200 completion,
+     * or a short error message otherwise.
+     */
+    public static String httpGet(String urlStr, long nativeCtx) {
+        if (urlStr == null || urlStr.isEmpty()) {
+            return "empty URL";
+        }
+        String current = urlStr;
+        for (int hop = 0; hop <= 10; ++hop) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(current);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(60000);
+                conn.setRequestProperty("User-Agent", "OutRun2006-port");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.isEmpty()) {
+                        return "HTTP " + code + " without Location";
+                    }
+                    current = new URL(url, loc).toString();
+                    continue;
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    return "HTTP " + code;
+                }
+
+                long total = conn.getContentLengthLong();
+                if (total < 0) {
+                    total = 0;
+                }
+                byte[] buf = new byte[65536];
+                try (InputStream in = conn.getInputStream()) {
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (n == 0) {
+                            continue;
+                        }
+                        if (!nativeHttpChunk(nativeCtx, buf, n, total)) {
+                            return "stopped";
+                        }
+                    }
+                }
+                return null;
+            } catch (Exception e) {
+                String msg = e.getMessage();
+                return (msg != null && !msg.isEmpty())
+                        ? (e.getClass().getSimpleName() + ": " + msg)
+                        : e.getClass().getSimpleName();
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }
+        return "too many redirects";
+    }
     private final Object mPromptLock = new Object();
     private volatile String mPromptResult = null;
     private volatile boolean mAwaitingSettingsReturn = false;
