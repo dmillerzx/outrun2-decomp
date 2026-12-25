@@ -63,7 +63,22 @@
 | **Sleep/Wake, Clean Quit & 60 Hz Frame Pacing** | `recreate_swapchain()` sleep/wake recovery prevents black screens after Android OLED sleep; `SDL_QUIT`/`SDL_APP_TERMINATING` + `Ps5Audio` pause prevent background audio/hangs on quit; 60 Hz FIFO frame pacing and `WindowInsetsController` sticky immersive mode |
 | **Zero-Touch, SAF & Read-Only Storage Fallback** | Auto-scans `<MicroSD>/ROMs/ports/outrun2006/`, `/sdcard/ROMs/ports/outrun2006/`, and `Android/data/org.outrun2.c2c/files/`, or lets you pick any folder via **Choose Folder**; falls back `options.ini` (`hd_pack`) and `SaveGame` to `Android/data/org.outrun2.c2c/files/` when the game root is read-only |
 | **On-Device Executable Verification** | Reads `OR2006C2C.EXE` on-device, verifies every range against SHA-256 hashes (`src/system/exe_image_ranges.inc`), and generates `OR2006C2C.cache` automatically on first launch |
-| **Handheld Controls, Touch & Haptics** | Xbox C2C force-feedback haptics, native `16:9` / `4:3` auto-aspect detection, procedural 3D Xbox ABXY badges, and onscreen touch controls (auto-hidden when a physical gamepad is connected) |
+| **Handheld Controls, Touch & Haptics** | Xbox C2C force-feedback haptics, native `16:9` / `4:3` / ultra-wide auto-aspect detection, Xbox / Nintendo `PAD LAYOUT` toggle, procedural 3D Xbox ABXY badges, and fixed-layout onscreen touch controls (auto-hidden when a physical gamepad is connected; draggable/repositionable touch buttons are not yet implemented) |
+
+---
+
+### Exact Required Files & Checksums
+
+Only the unmodified **Steam PC** release of *OutRun 2006: Coast 2 Coast* works. On first launch, the app extracts fixed data ranges from `OR2006C2C.EXE`, checks every range against pinned SHA-256 hashes in [`src/system/exe_image_ranges.inc`](src/system/exe_image_ranges.inc), and writes `OR2006C2C.cache`. Retail DVD, GOG, cracked, or patched executables have different layouts and will fail verification.
+
+| File / Folder | Required? | Exact Spec / Verification | Android Path |
+| :--- | :--- | :--- | :--- |
+| `OR2006C2C.EXE` *(or pre-generated `OR2006C2C.cache`)* | **Required** | Unmodified **Steam PC** build (`962,560` bytes; every extracted range verified against `src/system/exe_image_ranges.inc` SHA-256 hashes) | `<game_root>/OR2006C2C.EXE` |
+| `Cars/`, `Media/`, `Scripts/`, `Stage/`, `Sprite/` | **Required** | Unmodified Steam PC asset directories | `<game_root>/` |
+| HD Texture Packs (`*.zip` or unpacked folders) | Optional | `OutRun2006Tweaks`-compatible packs (in-app `(download)` is not yet wired on Android; copy manually) | `<game_root>/packs/<pack>.zip` or `<game_root>/packs/<pack>/` |
+| Arcade (*OutRun 2 SP SDX* Lindbergh) | Optional | Original arcade `data/` tree (`or2g/disk0/Jennifer/data`) for arcade textures & models | `<game_root>/arcade/data/` (or directly in `<game_root>/arcade/`) |
+| Xbox Bonus Courses (*OutRun 2* Xbox) | Optional | Original Xbox `media/data2.cvm` (Scud Race 6A–6D & Daytona USA 2 7A–7C) | `<game_root>/xbox/data2.cvm` |
+| Scud Race F40 Extra Car | Optional | Original Scud Race ROM archive (auto-converted to `extra/scud_f40_gte_pmt.sz`) | `<game_root>/extra/scud.zip` |
 
 ---
 
@@ -82,8 +97,8 @@
 
 ## Features
 
-- **All Core Modes**: **OutRun**, **Heart Attack**, **Time Attack**, **OutRun2SP**, **Coast 2 Coast**, and **Online** community servers run natively on Android (`arm64-v8a`).
-- **Arcade (*OutRun 2 SP SDX*) & Visual Enhancements**: Optional Arcade textures, course/car models, car lighting, HUD artwork, sky glow, `OutRun2006Tweaks` HD texture pack support, selectable PlayStation / Xbox / Switch button icon packs, and custom FLAC / WAV music.
+- **All Offline Core Modes**: **OutRun**, **Heart Attack**, **Time Attack**, **OutRun2SP**, and **Coast 2 Coast** run natively on Android (`arm64-v8a`). *(Community Online multiplayer / UPnP is not yet wired on Android.)*
+- **Arcade (*OutRun 2 SP SDX*), Xbox Bonus Courses & Visual Enhancements**: Optional Arcade textures/models (`arcade/`), Xbox bonus courses (`xbox/data2.cvm`), Scud Race F40 (`extra/scud.zip`), manually installed HD texture packs (`packs/*.zip`), selectable PlayStation / Xbox / Switch button icon packs, and custom FLAC / WAV music.
 - **Performance & Anti-Aliasing**: Race-loop CPU reductions (traffic, course objects, render queue, culling), >60 FPS interpolated cars/camera (60 Hz logic), and FXAA / SMAA / CMAA2 / MSAA options.
 - **OutRun2006Tweaks Suite**: Integrated natively (`hi_def_characters`, `double_side_shading_fix`, `lens_flare_path_fix`, `right_bunki_anim_fix`, `sky_glow`, `car_base_shadow`, `particle_rendering_fix`, `screen_edge_cull_fix`, `anisotropic_filtering`, `z_precision_fix`, `pegasus_clop_fix`).
 
@@ -96,7 +111,7 @@
 | **LT (`ZL`) / `B`** | Brake / Drift / Back |
 | **LB (`L1`) / RB (`R1`)** | Shift Down / Shift Up (Manual) |
 | **Start (`+`) / Select (`-`)** | Pause / View Change (hold Select or press Back for Quit prompt) |
-| **Touchscreen** | Onscreen steering, pedals, gear shift, and menu swipe/tap (auto-hides when a physical gamepad is connected) |
+| **Touchscreen** | Fixed-layout onscreen steering, pedals, sequential gear shift, and menu swipe/tap (auto-hides when a physical gamepad is connected; moveable/customizable touch layout tracked in [#14](https://github.com/dmillerzx/outrun2-decomp/issues/14)) |
 
 ---
 
@@ -108,7 +123,7 @@ This Android port is based on **[r4dius/outrun2-decomp](https://github.com/r4diu
 
 ## More Android Ports
 
-Check out my other native Android ports on [github.com/dmillerzx](https://github.com/dmillerzx) (**OutRun 2006**, **Castlevania: SotN**, **Diddy Kong Racing**, **Banjo-Kazooie**, **SSX 3**), or track automatic APK updates with [Obtainium-Emulation-Pack](https://github.com/dmillerzx/Obtainium-Emulation-Pack).
+Check out my other native Android ports on [github.com/dmillerzx](https://github.com/dmillerzx) (**OutRun 2006**, **Castlevania: SotN**, **Diddy Kong Racing**, **Banjo-Kazooie**, **SSX 3**, **TimeSplitters Collection**), or track automatic APK updates with [Obtainium-Emulation-Pack](https://github.com/dmillerzx/Obtainium-Emulation-Pack).
 
 ---
 
