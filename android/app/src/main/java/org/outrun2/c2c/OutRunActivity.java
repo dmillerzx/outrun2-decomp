@@ -130,6 +130,29 @@ public class OutRunActivity extends SDLActivity {
 
         applyImmersiveMode();
         mTouchOverlay = TouchOverlay.attach(this);
+        applyTouchOverlayIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyTouchOverlayIntent(intent);
+    }
+
+    private void applyTouchOverlayIntent(Intent intent) {
+        final TouchOverlay o = mTouchOverlay;
+        if (o == null || intent == null) return;
+        if (intent.hasExtra("force_touch_overlay")) {
+            o.setForceShow(intent.getBooleanExtra("force_touch_overlay", false));
+        }
+        if (intent.getBooleanExtra("reset_touch_layout", false)) {
+            o.resetLayoutToDefaults(true);
+        }
+        if (intent.getBooleanExtra("open_touch_editor", false)) {
+            o.setForceShow(true);
+            o.postEnterEditMode();
+        }
     }
 
     /**
@@ -151,6 +174,12 @@ public class OutRunActivity extends SDLActivity {
                     } else if (k == KeyEvent.KEYCODE_BUTTON_B || k == KeyEvent.KEYCODE_BACK) {
                         o.hideQuit();
                     }
+                }
+                return true;
+            }
+            if (o.isEditMode()) {
+                if (down && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_B)) {
+                    o.exitEditMode(false);
                 }
                 return true;
             }
