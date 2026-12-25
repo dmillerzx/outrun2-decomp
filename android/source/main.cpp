@@ -806,7 +806,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 if (!ready) {
                     LOGE("EXE setup failed in %s: %s", retail_root.c_str(), setup_err.c_str());
                     std::string msg = "Could not verify OR2006C2C.EXE from:\n" + retail_root + "\n\n" + setup_err +
-                                      "\n\nPlace your Steam PC OR2006C2C.EXE (or generated OR2006C2C.cache) inside the game folder, or tap 'Choose Folder'.";
+                                      "\n\nPlace your unmodified Steam PC OR2006C2C.EXE (962,560 bytes, pinned SHA-256) or generated OR2006C2C.cache inside the game folder. Retail disc, cracked, or other-version executables are not supported.\n\nTap 'Choose Folder' to pick another directory.";
                     if (!g_log_path.empty()) msg += "\n\nLog: " + g_log_path;
                     if (android_show_startup_prompt("OR2006C2C.EXE Setup Error", msg, !has_storage) == "RETRY") {
                         retry_requested = true;
@@ -867,6 +867,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             const bool default_widescreen = (device_aspect >= 1.55f);
             outrun::enhancements::VideoSettings video_start{};
             video_start.widescreen = default_widescreen;
+            video_start.aspect_screen = default_widescreen;
             video_start.resolution = outrun::enhancements::resolution_at(1080, default_widescreen);
             video_start.antialiasing = outrun::enhancements::Antialiasing::Off;
             video_start.frame_rate = 60;
@@ -892,6 +893,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             {
                 outrun::enhancements::VideoSettings default_video{};
                 default_video.widescreen = default_widescreen;
+                default_video.aspect_screen = default_widescreen;
                 default_video.resolution = outrun::enhancements::resolution_at(1080, default_widescreen);
                 default_video.antialiasing = outrun::enhancements::Antialiasing::Off;
                 default_video.frame_rate = 60;

@@ -165,7 +165,8 @@ bool exe_setup_prepare(const std::string& game_dir,const std::string& fallback_d
                      "Folder: "+game_dir},e);
             case ExeSource::OtherVersion:
                 return fail("OR2006C2C.EXE is another version",
-                    {"This file is required from your own OutRun 2006: Coast 2 Coast installation (Steam version).",
+                    {"This build requires the unmodified Steam PC OR2006C2C.EXE (962,560 bytes, pinned SHA-256).",
+                     "Retail disc, cracked, or patched executables cannot be used.",
                      "Folder: "+game_dir},e);
             default:
                 return fail("OR2006C2C.EXE not found",
