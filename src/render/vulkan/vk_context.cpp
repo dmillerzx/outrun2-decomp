@@ -83,6 +83,15 @@ void copy_stats_frame(){
 }
 #if defined(__ANDROID__) || defined(ANDROID)
 static void* g_android_window = nullptr;
+static bool is_arm_mali(const VkPhysicalDeviceProperties& props) {
+    return props.vendorID == 0x13B5u;
+}
+static std::mutex& mali_cache_mutex() {
+    static std::mutex m;
+    return m;
+}
+static bool g_android_first_acquire_logged = false;
+static bool g_android_first_present_logged = false;
 #endif
 constexpr unsigned QueryCapacity=32768, SetsPerPool=1024;
 PipelineState arcade_glow_pipeline(VkFormat format){
@@ -143,6 +152,7 @@ struct Context::CacheWriter {
         std::vector<PipelineState> keys;
         VkDevice device{};
         VkPipelineCache cache{};
+        std::mutex* cache_mutex{};
     };
     std::mutex mutex;std::condition_variable wake;std::unique_ptr<Packet> pending;
     bool stop{};std::atomic<bool> failed{false};std::thread thread;
@@ -160,12 +170,16 @@ struct Context::CacheWriter {
         const auto begin=std::chrono::steady_clock::now();
         std::vector<std::uint8_t> data;
         VkResult result=VK_INCOMPLETE;
-        for(unsigned attempt=0;attempt<3&&result==VK_INCOMPLETE;++attempt){
-            std::size_t size=0;
-            if(vkGetPipelineCacheData(packet.device,packet.cache,&size,nullptr)!=VK_SUCCESS||size<32||size>MaxCacheBytes)return false;
-            data.resize(size);
-            result=vkGetPipelineCacheData(packet.device,packet.cache,&size,data.data());
-            if(result==VK_SUCCESS)data.resize(size);
+        {
+            std::unique_lock<std::mutex> cache_lock;
+            if(packet.cache_mutex)cache_lock=std::unique_lock<std::mutex>(*packet.cache_mutex);
+            for(unsigned attempt=0;attempt<3&&result==VK_INCOMPLETE;++attempt){
+                std::size_t size=0;
+                if(vkGetPipelineCacheData(packet.device,packet.cache,&size,nullptr)!=VK_SUCCESS||size<32||size>MaxCacheBytes)return false;
+                data.resize(size);
+                result=vkGetPipelineCacheData(packet.device,packet.cache,&size,data.data());
+                if(result==VK_SUCCESS)data.resize(size);
+            }
         }
         if(result!=VK_SUCCESS||data.size()<32)return false;
         std::sort(packet.keys.begin(),packet.keys.end());
@@ -485,6 +499,15 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         }
         if(!found)throw std::runtime_error("No graphics queue");
         vkGetPhysicalDeviceProperties(physical_,&properties_);vkGetPhysicalDeviceMemoryProperties(physical_,&memory_);
+#if defined(__ANDROID__) || defined(ANDROID)
+        g_android_first_acquire_logged=false;
+        g_android_first_present_logged=false;
+        const bool mali_gpu=is_arm_mali(properties_);
+        std::fprintf(stdout,"[vk-init] GPU=%s vendor=0x%04x device=0x%04x driver=0x%x api=%u.%u.%u mali=%d\n",
+            properties_.deviceName,properties_.vendorID,properties_.deviceID,properties_.driverVersion,
+            VK_API_VERSION_MAJOR(properties_.apiVersion),VK_API_VERSION_MINOR(properties_.apiVersion),
+            VK_API_VERSION_PATCH(properties_.apiVersion),int(mali_gpu));
+#endif
         if(!OR2_ENV_ON("OR2_VK_DEDICATED"))arena_=std::make_shared<MemoryArena>();   // R99 (its device: the first allocation's)
         vkGetPhysicalDeviceFeatures(physical_,&features_);
         const auto samples=sample_counts_=properties_.limits.framebufferColorSampleCounts&properties_.limits.framebufferDepthSampleCounts;
@@ -647,8 +670,18 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         pipelines_.max_load_factor(.75f);pipelines_.reserve(1024);
         load_pipeline_cache();
         const auto warm_begin=std::chrono::steady_clock::now();launch_warm_=true;
+#if defined(__ANDROID__) || defined(ANDROID)
+        const bool skip_bundled_warmup=mali_gpu&&!OR2_ENV_ON("OR2_MALI_WARMUP");
+        if(skip_bundled_warmup){
+            std::fprintf(stdout,"[vk-cache] ARM Mali GPU detected (vendor=0x13b5): single-threaded on-demand pipelines, skipping bundled %zu-state cold warmup (cached=%zu)\n",
+                shaders::prepared_pipeline_states.size(),cached_states_.size());
+        }
+#else
+        constexpr bool skip_bundled_warmup=false;
+#endif
         const auto bundled=[&](bool ahead){
             if constexpr(typed::native_renderer_required)return;
+            if(skip_bundled_warmup)return;
             if(!vulkan::env("VK_SKIP_PROFILE_WARMUP"))for(const auto& words:shaders::prepared_pipeline_states){
                 static_assert(sizeof words==sizeof(PipelineState),"Prepared pipeline key size");
                 PipelineState state;std::memcpy(&state,words.data(),sizeof state);
@@ -670,6 +703,10 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         cached_states_.clear();
         if(warmed_pipelines_)std::fprintf(stdout,"[vk-cache] warmed %u pipelines in %.3f ms\n",warmed_pipelines_,
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-warm_begin).count());
+#if defined(__ANDROID__) || defined(ANDROID)
+        else std::fprintf(stdout,"[vk-cache] warmup complete: 0 pipelines in %.3f ms\n",
+            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-warm_begin).count());
+#endif
         cache_dirty_=pipelines_.size()!=loaded_pipeline_count;
         vkGetPhysicalDeviceQueueFamilyProperties(physical_,&count,nullptr);std::vector<VkQueueFamilyProperties> families(count);
         vkGetPhysicalDeviceQueueFamilyProperties(physical_,&count,families.data());
@@ -697,8 +734,10 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         // Native PS5 recording overlaps the game thread; other platforms
         // opt in explicitly. Zero keeps the serial diagnostic reference.
         unsigned worker_count=0;
-#if defined(OR2_PS5_PAYLOAD) || defined(OR2_ANDROID)
+#if defined(OR2_PS5_PAYLOAD)
         if(native_display)worker_count=2;
+#elif defined(OR2_ANDROID)
+        if(native_display&&!mali_gpu)worker_count=2;
 #endif
         if(const char* value=vulkan::env("VK_RECORD_WORKERS"))worker_count=unsigned(std::min(4ul,std::strtoul(value,nullptr,10)));
         if(const char* value=vulkan::env("VK_RECORD_BATCH"))recording_batch_size.store(unsigned(std::strtoul(value,nullptr,10)),std::memory_order_relaxed);
@@ -789,6 +828,9 @@ void Context::save_pipeline_cache(){
     if(cache_writer_&&cache_writer_->failed.exchange(false,std::memory_order_relaxed))cache_dirty_=true;
     if(!pipeline_cache_||!cache_dirty_||cache_path_.empty()||pipelines_.size()>MaxCachedStates)return;
     CacheWriter::Packet snapshot;snapshot.path=cache_path_;snapshot.device=device_;snapshot.cache=pipeline_cache_;
+#if defined(__ANDROID__) || defined(ANDROID)
+    if(is_arm_mali(properties_))snapshot.cache_mutex=&mali_cache_mutex();
+#endif
     snapshot.keys.reserve(pipelines_.size());for(const auto& entry:pipelines_)snapshot.keys.push_back(entry.first);
     auto& h=snapshot.header;std::memcpy(h.magic,"OR2VKPC2",8);h.version=2;h.key_size=sizeof(PipelineState);
     h.keys=unsigned(snapshot.keys.size());h.shaders=shader_hash_;
@@ -1383,7 +1425,12 @@ VkPipeline Context::pipeline(const PipelineState& requested,bool ahead){
          else pso_done_.wait(g,[&]{return taken->st==2u;});
      }}
     if(taken&&taken->made){const auto inserted=pipelines_.emplace(state,taken->made).first;last_pipeline_state_=&inserted->first;last_pipeline_=taken->made;cache_dirty_=true;return last_pipeline_;}
+#if defined(__ANDROID__) || defined(ANDROID)
+    const bool mali_serial=is_arm_mali(properties_)&&!vulkan::env("VK_PSO_WORKERS");
+    if(ahead&&(mali_serial||OR2_ENV_ON("OR2_VK_PSO_INLINE")))ahead=false;
+#else
     if(ahead&&OR2_ENV_ON("OR2_VK_PSO_INLINE"))ahead=false;
+#endif
     const auto compile_begin=std::chrono::steady_clock::now();
 #ifdef OR2_PS5_PAYLOAD
     static unsigned vertex_pipelines=0;const bool trace=state.layout==3&&++vertex_pipelines<=4;
@@ -1524,7 +1571,15 @@ VkPipeline Context::pipeline(const PipelineState& requested,bool ahead){
         pso_ahead_.emplace(state,job);pso_jobs_.push_back(std::move(job));pso_wake_.notify_one();
         return VK_NULL_HANDLE;
     }
-    VkPipeline result{};require(vkCreateGraphicsPipelines(device_,pipeline_cache_,1,&info,nullptr,&result),"Create D3D Vulkan pipeline");const auto inserted=pipelines_.emplace(state,result).first;last_pipeline_state_=&inserted->first;last_pipeline_=result;cache_dirty_=true;
+    VkPipeline result{};
+    {
+#if defined(__ANDROID__) || defined(ANDROID)
+        std::unique_lock<std::mutex> cache_lock;
+        if(is_arm_mali(properties_))cache_lock=std::unique_lock<std::mutex>(mali_cache_mutex());
+#endif
+        require(vkCreateGraphicsPipelines(device_,pipeline_cache_,1,&info,nullptr,&result),"Create D3D Vulkan pipeline");
+    }
+    const auto inserted=pipelines_.emplace(state,result).first;last_pipeline_state_=&inserted->first;last_pipeline_=result;cache_dirty_=true;
     const auto compile_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-compile_begin).count();
     if(!warming_&&!launch_warm_){
         ++late_pipelines_;
@@ -1651,6 +1706,10 @@ void Context::submit(){
         else require(presented,"Present Vulkan frame");
 #elif defined(__ANDROID__) || defined(ANDROID)
         const VkResult pres_res=vkQueuePresentKHR(queue_,&p);
+        if(!g_android_first_present_logged){
+            g_android_first_present_logged=true;
+            std::fprintf(stdout,"[vk-android] first swapchain present result=%d (image=%u)\n",int(pres_res),swap_index_);
+        }
         if(pres_res==VK_ERROR_OUT_OF_DATE_KHR||pres_res==VK_ERROR_SURFACE_LOST_KHR){
             swapchain_stale_=true;
         }else if(pres_res!=VK_SUCCESS&&pres_res!=VK_SUBOPTIMAL_KHR){
@@ -2010,6 +2069,13 @@ Texture Context::display_target(){
         }
 #endif
         acquired_live_=true;
+#if defined(__ANDROID__) || defined(ANDROID)
+        if(!g_android_first_acquire_logged){
+            g_android_first_acquire_logged=true;
+            std::fprintf(stdout,"[vk-android] first swapchain acquire ok (image=%u/%zu, %ux%u)\n",
+                swap_index_,swap_images_.size(),display_width_,display_height_);
+        }
+#endif
 #ifdef OR2_PS5_PAYLOAD
         if(trace)std::fprintf(stdout,"[vk-acquire] %u image=%u\n",acquires,swap_index_);
 #endif

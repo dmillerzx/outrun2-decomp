@@ -79,6 +79,16 @@ VulkanD3D9Device::VulkanD3D9Device(Context& context,unsigned w,unsigned h,bool f
     VkFormatProperties uscaled_props{};
     vkGetPhysicalDeviceFormatProperties(context_.physical(),VK_FORMAT_R8G8B8A8_USCALED,&uscaled_props);
     uscaled_supported_=(uscaled_props.bufferFeatures&VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)!=0;
+#if defined(__ANDROID__) || defined(ANDROID)
+    {
+        VkPhysicalDeviceProperties gpu_props{};
+        vkGetPhysicalDeviceProperties(context_.physical(),&gpu_props);
+        if(gpu_props.vendorID==0x13B5u&&!OR2_ENV_ON("OR2_MALI_WARMUP")){
+            catalogue_budgeted=true;
+            std::fprintf(stdout,"[vk-d3d9] Mali GPU: deferring draw-catalogue warmup to on-demand pipelines (uscaled=%d)\n",int(uscaled_supported_));
+        }
+    }
+#endif
     resize_back_buffer(w,h);dummy2d_=context_.image(1,1);dummycube_=context_.image(1,1,1,6);
     const unsigned char black[4]{0,0,0,255};context_.upload(dummy2d_,0,0,black,4);
     for(unsigned f=0;f<6;++f)context_.upload(dummycube_,f,0,black,4);
