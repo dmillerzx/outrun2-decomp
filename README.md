@@ -29,7 +29,7 @@
     <img src="https://img.shields.io/github/downloads/dmillerzx/outrun2-decomp/total?style=for-the-badge&color=teal" alt="Total Downloads">
   </a>
   <a href="https://github.com/dmillerzx/outrun2-decomp/actions/workflows/android.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/dmillerzx/outrun2-decomp/android.yml?style=for-the-badge&label=Android%20CI" alt="Android CI">
+    <img src="https://img.shields.io/github/actions/workflow/status/dmillerzx/outrun2-decomp/android.yml?branch=main&style=for-the-badge&label=Android%20CI" alt="Android CI">
   </a>
 </p>
 
