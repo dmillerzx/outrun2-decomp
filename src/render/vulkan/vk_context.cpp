@@ -484,7 +484,12 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
 #endif
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};info.pApplicationInfo=&app;
         info.enabledExtensionCount=unsigned(extensions.size());info.ppEnabledExtensionNames=extensions.data();
-        require(vkCreateInstance(&info,nullptr,&instance_),"Create Vulkan instance");load_instance(instance_,native_);
+        VkResult inst_res=vkCreateInstance(&info,nullptr,&instance_);
+        if(inst_res==VK_ERROR_INCOMPATIBLE_DRIVER&&app.apiVersion>VK_API_VERSION_1_0){
+            app.apiVersion=VK_API_VERSION_1_0;
+            inst_res=vkCreateInstance(&info,nullptr,&instance_);
+        }
+        require(inst_res,"Create Vulkan instance");load_instance(instance_,native_);
         unsigned count=0;require(vkEnumeratePhysicalDevices(instance_,&count,nullptr),"Enumerate Vulkan devices");
         if(!count)throw std::runtime_error("No Vulkan physical device");
         std::vector<VkPhysicalDevice> devices(count);require(vkEnumeratePhysicalDevices(instance_,&count,devices.data()),"Get Vulkan devices");
@@ -548,18 +553,22 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         if(native_)device_extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         mirror_clamp_=extension(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
         if(mirror_clamp_)device_extensions.push_back(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
+        const PFN_vkGetPhysicalDeviceFeatures2 features2=
+            (properties_.apiVersion>=VK_API_VERSION_1_1&&vkGetPhysicalDeviceFeatures2)
+                ?vkGetPhysicalDeviceFeatures2
+                :vkGetPhysicalDeviceFeatures2KHR;
         VkPhysicalDeviceCustomBorderColorFeaturesEXT borders{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
-        if(extension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME)){
+        if(features2&&extension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME)){
             VkPhysicalDeviceFeatures2 queried{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};queried.pNext=&borders;
-            vkGetPhysicalDeviceFeatures2(physical_,&queried);custom_border_=borders.customBorderColors!=0;
+            features2(physical_,&queried);custom_border_=borders.customBorderColors!=0;
             if(custom_border_)device_extensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
         }
 #ifdef OR2_FSR4_VULKAN
         VkPhysicalDeviceShaderFloat16Int8Features arithmetic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
         VkPhysicalDeviceShaderIntegerDotProductFeatures dots{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES};
-        if(extension(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)&&extension(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)){
+        if(features2&&extension(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)&&extension(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)){
             VkPhysicalDeviceFeatures2 queried{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};queried.pNext=&arithmetic;arithmetic.pNext=&dots;
-            vkGetPhysicalDeviceFeatures2(physical_,&queried);
+            features2(physical_,&queried);
             fsr4_arithmetic_=features_.shaderInt16&&arithmetic.shaderFloat16&&arithmetic.shaderInt8&&dots.shaderIntegerDotProduct;
             if(fsr4_arithmetic_){
                 device_extensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
@@ -567,11 +576,11 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
             }
         }
         VkPhysicalDeviceSubgroupSizeControlFeaturesEXT subgroups{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT};
-        if(fsr4_arithmetic_&&extension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)){
+        if(features2&&fsr4_arithmetic_&&extension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)){
             const auto props2=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(get_instance_proc_addr(instance_,"vkGetPhysicalDeviceProperties2"));
             if(props2){
                 VkPhysicalDeviceFeatures2 queried{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};queried.pNext=&subgroups;
-                vkGetPhysicalDeviceFeatures2(physical_,&queried);
+                features2(physical_,&queried);
                 VkPhysicalDeviceSubgroupSizeControlPropertiesEXT sizes{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT};
                 VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&sizes;props2(physical_,&properties);
                 // The largest FSR4 group has 256 invocations. Wave32 reduces
@@ -594,9 +603,9 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
                 for(unsigned i=0;i<ngx_device_count;++i)
                     if(std::none_of(device_extensions.begin(),device_extensions.end(),[&](const char* e){return std::strcmp(e,ngx_device[i])==0;}))
                         device_extensions.push_back(ngx_device[i]);
-                if(std::any_of(device_extensions.begin(),device_extensions.end(),[](const char* e){return std::strcmp(e,VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)==0;})){
+                if(features2&&std::any_of(device_extensions.begin(),device_extensions.end(),[](const char* e){return std::strcmp(e,VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)==0;})){
                     VkPhysicalDeviceFeatures2 queried{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};queried.pNext=&addresses;
-                    vkGetPhysicalDeviceFeatures2(physical_,&queried);addresses.pNext=nullptr;
+                    features2(physical_,&queried);addresses.pNext=nullptr;
                 }
                 dlss_extensions_=true;
             }
@@ -1821,6 +1830,17 @@ void Context::resolve(const Texture& source,const Texture& destination){
     VkImageResolve resolve{};resolve.srcSubresource=resolve.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};resolve.extent={source->width,source->height,1};
     vkCmdResolveImage(command_,source->image,source->layout,destination->image,destination->layout,1,&resolve);
 }
+[[maybe_unused]] static VkCompositeAlphaFlagBitsKHR choose_composite_alpha(VkCompositeAlphaFlagsKHR supported){
+    for(const VkCompositeAlphaFlagBitsKHR candidate:{
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+    }){
+        if(supported&candidate)return candidate;
+    }
+    return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+}
 void Context::setup_display(unsigned width,unsigned height){
 #if defined(__ANDROID__) || defined(ANDROID)
     if(!g_android_window)throw std::runtime_error("Android SDL_Window not set");
@@ -1854,7 +1874,7 @@ void Context::setup_display(unsigned width,unsigned height){
     swap.imageExtent={display_width_,display_height_};swap.imageArrayLayers=1;swap.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     swap.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
     swap.preTransform=(caps.supportedTransforms&VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)?VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR:caps.currentTransform;
-    swap.compositeAlpha=(caps.supportedCompositeAlpha&VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)?VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    swap.compositeAlpha=choose_composite_alpha(caps.supportedCompositeAlpha);
     swap.presentMode=VK_PRESENT_MODE_FIFO_KHR;swap.clipped=VK_TRUE;
     require(vkCreateSwapchainKHR(device_,&swap,nullptr,&swapchain_),"Create Android swapchain");
     require(vkGetSwapchainImagesKHR(device_,swapchain_,&count,nullptr),"Enumerate swapchain images");
@@ -1970,7 +1990,7 @@ void Context::recreate_swapchain(){
     swap.imageExtent={display_width_,display_height_};swap.imageArrayLayers=1;swap.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     swap.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
     swap.preTransform=(caps.supportedTransforms&VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)?VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR:caps.currentTransform;
-    swap.compositeAlpha=(caps.supportedCompositeAlpha&VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)?VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    swap.compositeAlpha=choose_composite_alpha(caps.supportedCompositeAlpha);
     swap.presentMode=VK_PRESENT_MODE_FIFO_KHR;swap.clipped=VK_TRUE;swap.oldSwapchain=old_swap;
     VkSwapchainKHR new_swap=VK_NULL_HANDLE;
     if(vkCreateSwapchainKHR(device_,&swap,nullptr,&new_swap)!=VK_SUCCESS)return;
@@ -2022,7 +2042,7 @@ void Context::create_swapchain(){
     }
 #endif
     swap.preTransform=caps.currentTransform;
-    swap.compositeAlpha=(caps.supportedCompositeAlpha&VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)?VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    swap.compositeAlpha=choose_composite_alpha(caps.supportedCompositeAlpha);
     swap.presentMode=VK_PRESENT_MODE_FIFO_KHR;
     if(!window_vsync){   // above the monitor's rate: no vertical sync when the surface offers it
         require(vkGetPhysicalDeviceSurfacePresentModesKHR(physical_,surface_,&count,nullptr),"Enumerate present modes");std::vector<VkPresentModeKHR> modes(count);

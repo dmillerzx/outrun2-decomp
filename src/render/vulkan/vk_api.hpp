@@ -10,7 +10,7 @@
 // (checks). Every platform uses the same explicit dispatch path.
 #define OR2_VK_INSTANCE(X) \
  X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) \
- X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceMemoryProperties) \
+ X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceMemoryProperties) \
  X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceFormatProperties) \
  X(EnumerateDeviceExtensionProperties) X(CreateDevice) X(GetDeviceProcAddr)
 #define OR2_VK_SURFACE(X) \
@@ -46,6 +46,8 @@ namespace outrun::render::vulkan {
 #define OR2_VK_DECLARE(name) inline PFN_vk##name vk##name{};
 OR2_VK_DECLARE(CreateInstance)
 OR2_VK_INSTANCE(OR2_VK_DECLARE)
+OR2_VK_DECLARE(GetPhysicalDeviceFeatures2)
+OR2_VK_DECLARE(GetPhysicalDeviceFeatures2KHR)
 OR2_VK_DISPLAY(OR2_VK_DECLARE)
 OR2_VK_DEVICE(OR2_VK_DECLARE)
 OR2_VK_SWAPCHAIN(OR2_VK_DECLARE)

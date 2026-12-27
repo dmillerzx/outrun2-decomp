@@ -55,6 +55,10 @@ void load_instance(VkInstance instance, bool display) {
     if (display) { OR2_VK_SURFACE(LOAD) }
 #endif
 #undef LOAD
+    vkGetPhysicalDeviceFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+        instance_proc(instance, "vkGetPhysicalDeviceFeatures2"));
+    vkGetPhysicalDeviceFeatures2KHR = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2KHR>(
+        instance_proc(instance, "vkGetPhysicalDeviceFeatures2KHR"));
 }
 void load_device(VkDevice device, bool display) {
 #define LOAD(name) vk##name = checked<PFN_vk##name>(vkGetDeviceProcAddr(device, "vk" #name), "vk" #name);
