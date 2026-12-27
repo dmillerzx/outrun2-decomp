@@ -1,0 +1,14 @@
+{
+  "$schema": "https://recompa.app/schema/recompa.json",
+  "format": 1,
+  "kind": "port",
+  "name": "OutRun 2006: Coast 2 Coast (Android)",
+  "game": "OutRun 2006: Coast 2 Coast",
+  "original_platform": "pc",
+  "type": "decomp",
+  "upstream": "https://github.com/r4dius/outrun2-decomp",
+  "description": "Native Android arm64-v8a decompilation port of OutRun 2006: Coast 2 Coast with Vulkan rendering. Requires your own Steam PC installation files including OR2006C2C.EXE.",
+  "genres": ["racing", "arcade"],
+  "dual_screen": false,
+  "asset_pattern": "^outrun2-c2c-android-.*\\.apk$"
+}
