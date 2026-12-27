@@ -40,6 +40,7 @@
 #include "audio.hpp"
 #include "renderer.hpp"
 #include "render/vulkan/vk_context.hpp"
+#include "render/vulkan/vk_d3d9.hpp"
 #include <jni.h>
 #include <SDL_haptic.h>
 #include <SDL_system.h>
@@ -924,6 +925,17 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 break;
             }
             active_renderer = &renderer;
+
+            if (auto* vk = outrun::ps5_runtime::ps5_renderer_api_device(renderer)) {
+                video.set_msaa_available(vk->msaa_available(2), vk->msaa_available(4));
+                video.set_transparency_sample_available(vk->transparency_sample_available());
+                LOGI("[vk-video] msaa2=%d msaa4=%d transparency_sample=%d active_aa=%s res=%ux%u wide=%d",
+                     int(vk->msaa_available(2)), int(vk->msaa_available(4)),
+                     int(vk->transparency_sample_available()),
+                     outrun::enhancements::antialiasing_key(video.current().antialiasing),
+                     video.current().resolution.width, video.current().resolution.height,
+                     int(video.current().widescreen));
+            }
 
             video.attach([&renderer](std::uint32_t w, std::uint32_t h, bool wide, unsigned msaa, bool fxaa) {
                 outrun::ps5_runtime::ps5_renderer_set_video(renderer, w, h, wide, msaa, fxaa);

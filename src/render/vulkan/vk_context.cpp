@@ -499,18 +499,13 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         }
         if(!found)throw std::runtime_error("No graphics queue");
         vkGetPhysicalDeviceProperties(physical_,&properties_);vkGetPhysicalDeviceMemoryProperties(physical_,&memory_);
-#if defined(__ANDROID__) || defined(ANDROID)
-        g_android_first_acquire_logged=false;
-        g_android_first_present_logged=false;
-        const bool mali_gpu=is_arm_mali(properties_);
-        std::fprintf(stdout,"[vk-init] GPU=%s vendor=0x%04x device=0x%04x driver=0x%x api=%u.%u.%u mali=%d\n",
-            properties_.deviceName,properties_.vendorID,properties_.deviceID,properties_.driverVersion,
-            VK_API_VERSION_MAJOR(properties_.apiVersion),VK_API_VERSION_MINOR(properties_.apiVersion),
-            VK_API_VERSION_PATCH(properties_.apiVersion),int(mali_gpu));
-#endif
         if(!OR2_ENV_ON("OR2_VK_DEDICATED"))arena_=std::make_shared<MemoryArena>();   // R99 (its device: the first allocation's)
         vkGetPhysicalDeviceFeatures(physical_,&features_);
+#if defined(__ANDROID__) || defined(ANDROID)
+        const auto samples=sample_counts_=properties_.limits.framebufferColorSampleCounts&properties_.limits.framebufferDepthSampleCounts&properties_.limits.framebufferStencilSampleCounts;
+#else
         const auto samples=sample_counts_=properties_.limits.framebufferColorSampleCounts&properties_.limits.framebufferDepthSampleCounts;
+#endif
         max_samples_=(samples&VK_SAMPLE_COUNT_4_BIT)?4:(samples&VK_SAMPLE_COUNT_2_BIT)?2:1;
 #ifdef OR2_VK_TEST_HOOKS
         // Compare the supported fallback depth format on the same GPU/runtime.
@@ -520,6 +515,15 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         if(!(format.optimalTilingFeatures&VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))depth_format_=VK_FORMAT_D32_SFLOAT_S8_UINT;
         vkGetPhysicalDeviceFormatProperties(physical_,depth_format_,&format);
         if(!(format.optimalTilingFeatures&VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))throw std::runtime_error("No Vulkan depth/stencil format");
+#if defined(__ANDROID__) || defined(ANDROID)
+        g_android_first_acquire_logged=false;
+        g_android_first_present_logged=false;
+        const bool mali_gpu=is_arm_mali(properties_);
+        std::fprintf(stdout,"[vk-init] GPU=%s vendor=0x%04x device=0x%04x driver=0x%x api=%u.%u.%u mali=%d samples=0x%x depth=%d\n",
+            properties_.deviceName,properties_.vendorID,properties_.deviceID,properties_.driverVersion,
+            VK_API_VERSION_MAJOR(properties_.apiVersion),VK_API_VERSION_MINOR(properties_.apiVersion),
+            VK_API_VERSION_PATCH(properties_.apiVersion),int(mali_gpu),unsigned(sample_counts_),int(depth_format_));
+#endif
         const float priority=1;VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queue.queueFamilyIndex=family_;queue.queueCount=1;queue.pQueuePriorities=&priority;
         VkPhysicalDeviceFeatures enabled{};enabled.fillModeNonSolid=features_.fillModeNonSolid;
@@ -1359,7 +1363,17 @@ VkSampler Context::sampler(const std::array<std::uint32_t,14>& state,unsigned le
     info.minFilter=state[SAMP_MINFILTER]==1?VK_FILTER_NEAREST:VK_FILTER_LINEAR;
     info.mipmapMode=state[SAMP_MIPFILTER]==2?VK_SAMPLER_MIPMAP_MODE_LINEAR:VK_SAMPLER_MIPMAP_MODE_NEAREST;
     info.addressModeU=address(state[1]);info.addressModeV=address(state[2]);info.addressModeW=address(state[3]);
-    if(!mirror_clamp_&&(state[1]==5||state[2]==5||state[3]==5))throw std::runtime_error("Vulkan device lacks D3D MIRRORONCE sampling");
+    if(!mirror_clamp_&&(state[1]==5||state[2]==5||state[3]==5)){
+#if defined(__ANDROID__) || defined(ANDROID)
+        static bool logged_no_mirror_clamp=false;
+        if(!logged_no_mirror_clamp){logged_no_mirror_clamp=true;std::fprintf(stderr,"[vk-sampler] MIRRORONCE unsupported; falling back to CLAMP_TO_EDGE\n");}
+        if(state[1]==5)info.addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if(state[2]==5)info.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if(state[3]==5)info.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+#else
+        throw std::runtime_error("Vulkan device lacks D3D MIRRORONCE sampling");
+#endif
+    }
     // Avoid undefined NaN bias behavior while preserving D3D9's base-mip sampling.
     const float bias=f(state[SAMP_MIPMAPLODBIAS]);
     info.mipLodBias=bias==bias?std::clamp(bias,-properties_.limits.maxSamplerLodBias,properties_.limits.maxSamplerLodBias):0.f;
@@ -1368,10 +1382,18 @@ VkSampler Context::sampler(const std::array<std::uint32_t,14>& state,unsigned le
     info.borderColor=state[SAMP_BORDERCOLOR]==0xffffffff?VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE:state[SAMP_BORDERCOLOR]==0xff000000?VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK:VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     VkSamplerCustomBorderColorCreateInfoEXT border{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
     if(state[SAMP_ADDRESSU]==4||state[SAMP_ADDRESSV]==4||state[SAMP_ADDRESSW]==4){const auto c=state[SAMP_BORDERCOLOR];if(c!=0&&c!=0xffffffff&&c!=0xff000000){
-        if(!custom_border_)throw std::runtime_error("Vulkan device lacks D3D custom sampler border colours");
-        info.borderColor=VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;info.pNext=&border;border.format=VK_FORMAT_R8G8B8A8_UNORM;
-        border.customBorderColor.float32[0]=float((c>>16)&255)/255;border.customBorderColor.float32[1]=float((c>>8)&255)/255;
-        border.customBorderColor.float32[2]=float(c&255)/255;border.customBorderColor.float32[3]=float(c>>24)/255;
+        if(!custom_border_){
+#if defined(__ANDROID__) || defined(ANDROID)
+            static bool logged_no_custom_border=false;
+            if(!logged_no_custom_border){logged_no_custom_border=true;std::fprintf(stderr,"[vk-sampler] VK_EXT_custom_border_color unsupported; falling back to standard border color\n");}
+#else
+            throw std::runtime_error("Vulkan device lacks D3D custom sampler border colours");
+#endif
+        }else{
+            info.borderColor=VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;info.pNext=&border;border.format=VK_FORMAT_R8G8B8A8_UNORM;
+            border.customBorderColor.float32[0]=float((c>>16)&255)/255;border.customBorderColor.float32[1]=float((c>>8)&255)/255;
+            border.customBorderColor.float32[2]=float(c&255)/255;border.customBorderColor.float32[3]=float(c>>24)/255;
+        }
     }}
     VkSampler result{};require(vkCreateSampler(device_,&info,nullptr,&result),"Create sampler");samplers_[key]=result;return result;
 }

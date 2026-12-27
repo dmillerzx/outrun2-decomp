@@ -811,8 +811,19 @@ void VulkanD3D9Device::begin_frame(){
     frame_samples_=context_.samples_passed();scene_finished_=false;layer_2d_=false;begin_fsr();msaa_live_=msaa_>1&&!count_only&&!(fsr_&&fsr_->active);
     frame_open_=true;
     if(msaa_live_){
-        if(!context_.samples_available(msaa_))throw std::runtime_error("Requested MSAA count unsupported by Vulkan device");
-        if(!msaa_colour_||msaa_colour_->samples!=VkSampleCountFlagBits(msaa_)){
+        if(!context_.samples_available(msaa_)){
+#if defined(__ANDROID__) || defined(ANDROID)
+            static unsigned logged_bad_msaa=0;
+            if(logged_bad_msaa!=msaa_){
+                logged_bad_msaa=msaa_;
+                std::fprintf(stderr,"[vk-d3d9] Requested MSAA %ux unsupported by Vulkan device; falling back to 1x\n",msaa_);
+            }
+            msaa_=1;msaa_live_=false;
+#else
+            throw std::runtime_error("Requested MSAA count unsupported by Vulkan device");
+#endif
+        }
+        if(msaa_live_&&(!msaa_colour_||msaa_colour_->samples!=VkSampleCountFlagBits(msaa_))){
             msaa_colour_=context_.image(back_->width,back_->height,1,1,back_->format,msaa_);
             msaa_depth_=context_.image(back_->width,back_->height,1,1,context_.depth_format(),msaa_);}
     }
