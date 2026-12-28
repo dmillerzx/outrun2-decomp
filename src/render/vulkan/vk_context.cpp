@@ -1749,6 +1749,9 @@ void Context::submit(){
         if(!g_android_first_present_logged){
             g_android_first_present_logged=true;
             std::fprintf(stdout,"[vk-android] first swapchain present result=%d (image=%u)\n",int(pres_res),swap_index_);
+            if(pres_res==VK_SUCCESS||pres_res==VK_SUBOPTIMAL_KHR){
+                android_mark_driver_present_ok();
+            }
         }
         if(pres_res==VK_ERROR_SURFACE_LOST_KHR){
             android_surface_recreate_.store(true,std::memory_order_release);

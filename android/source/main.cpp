@@ -39,6 +39,7 @@
 #include <sys/system_properties.h>
 #include "audio.hpp"
 #include "renderer.hpp"
+#include "render/vulkan/vk_api.hpp"
 #include "render/vulkan/vk_context.hpp"
 #include "render/vulkan/vk_d3d9.hpp"
 #include <jni.h>
@@ -827,6 +828,64 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             }
         }
         LOGI("Vulkan pipeline cache path: %s", vk_cache_path.c_str());
+
+        // Configure optional AdrenoTools custom Vulkan driver (Turnip / PanVK) with crash-guard auto-fallback.
+        const std::string driver_cfg = vk_cache_dir + "/gpu_driver.txt";
+        const std::string sentinel_path = vk_cache_dir + "/gpu_driver_loading.sentinel";
+        if (std::FILE* sf = std::fopen(sentinel_path.c_str(), "rb")) {
+            std::fclose(sf);
+            std::remove(sentinel_path.c_str());
+            std::remove(driver_cfg.c_str());
+            LOGE("[vk-adrenotools] Previous custom driver launch failed before first present; auto-reverted to System Default Vulkan");
+        } else if (std::FILE* df = std::fopen(driver_cfg.c_str(), "rb")) {
+            char line_dir[1024] = {};
+            char line_so[256] = {};
+            char line_name[256] = {};
+            std::fgets(line_dir, sizeof(line_dir), df);
+            std::fgets(line_so, sizeof(line_so), df);
+            std::fgets(line_name, sizeof(line_name), df);
+            std::fclose(df);
+            auto trim_eol = [](char* s) {
+                size_t n = std::strlen(s);
+                while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) s[--n] = '\0';
+            };
+            trim_eol(line_dir);
+            trim_eol(line_so);
+            trim_eol(line_name);
+            std::string hook_dir;
+            if (JNIEnv* env = reinterpret_cast<JNIEnv*>(SDL_AndroidGetJNIEnv())) {
+                jobject act = static_cast<jobject>(SDL_AndroidGetActivity());
+                if (act) {
+                    jclass act_cls = env->GetObjectClass(act);
+                    jmethodID get_info = env->GetMethodID(act_cls, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+                    jobject app_info = get_info ? env->CallObjectMethod(act, get_info) : nullptr;
+                    if (app_info) {
+                        jclass info_cls = env->GetObjectClass(app_info);
+                        jfieldID fid = env->GetFieldID(info_cls, "nativeLibraryDir", "Ljava/lang/String;");
+                        jstring jdir = fid ? static_cast<jstring>(env->GetObjectField(app_info, fid)) : nullptr;
+                        if (jdir) {
+                            const char* utf = env->GetStringUTFChars(jdir, nullptr);
+                            if (utf) {
+                                hook_dir = utf;
+                                env->ReleaseStringUTFChars(jdir, utf);
+                            }
+                            env->DeleteLocalRef(jdir);
+                        }
+                        env->DeleteLocalRef(info_cls);
+                        env->DeleteLocalRef(app_info);
+                    }
+                    env->DeleteLocalRef(act_cls);
+                    env->DeleteLocalRef(act);
+                }
+            }
+            if (line_dir[0] && line_so[0] && !hook_dir.empty()) {
+                LOGI("[vk-adrenotools] Configuring custom driver '%s' (%s) hookDir=%s", line_name[0] ? line_name : line_so, line_so, hook_dir.c_str());
+                outrun::render::vulkan::android_configure_custom_driver(
+                    hook_dir.c_str(), line_dir, line_so, sentinel_path.c_str());
+            } else {
+                LOGE("[vk-adrenotools] Ignoring incomplete custom driver config (%s)", driver_cfg.c_str());
+            }
+        }
     }
 
     for (;;) {

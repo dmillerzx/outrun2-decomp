@@ -126,6 +126,17 @@ target_link_libraries(main PRIVATE
     m
 )
 
+# Optional AdrenoTools custom Vulkan driver loader (supports both Turnip & PanVK; no vendor check)
+set(OR2_ADRENOTOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extern/adrenotools")
+if(EXISTS "${OR2_ADRENOTOOLS_DIR}/CMakeLists.txt" AND ANDROID_ABI STREQUAL "arm64-v8a")
+    set(CMAKE_ANDROID_ARCH_ABI "${ANDROID_ABI}")
+    set(BUILD_SHARED_LIBS OFF)
+    add_subdirectory("${OR2_ADRENOTOOLS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/adrenotools")
+    target_compile_definitions(main PRIVATE OR2_HAVE_ADRENOTOOLS=1)
+    target_include_directories(main PRIVATE "${OR2_ADRENOTOOLS_DIR}/include")
+    target_link_libraries(main PRIVATE adrenotools)
+endif()
+
 target_link_options(main PRIVATE
     -Wl,-z,max-page-size=16384
 )

@@ -57,6 +57,12 @@ void load_global();
 void load_instance(VkInstance instance, bool display);
 void load_device(VkDevice device, bool display);
 void require(VkResult result, const char* operation);
+#if defined(__ANDROID__) || defined(ANDROID)
+void android_configure_custom_driver(const char* hook_lib_dir, const char* driver_dir,
+                                     const char* driver_soname, const char* sentinel_path);
+void android_mark_driver_present_ok();
+bool android_custom_driver_active();
+#endif
 // Switches: OR2_VK_<name> (VK_CACHE: OR2_VK_CACHE), or the PS5 port's OR2_PS5_<name>.
 const char* env(const char* name);
 }

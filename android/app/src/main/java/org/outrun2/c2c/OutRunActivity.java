@@ -16,18 +16,26 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import org.json.JSONObject;
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
 
 public class OutRunActivity extends SDLActivity {
     private static final int REQ_PICK_GAME_DIR = 4101;
     private static final int REQ_ALL_FILES_ACCESS = 4102;
+    private static final int REQ_PICK_VK_DRIVER = 4103;
 
     private static volatile OutRunActivity sInstance;
     private TouchOverlay mTouchOverlay;
@@ -284,6 +292,12 @@ public class OutRunActivity extends SDLActivity {
             finishPrompt("RETRY");
             return;
         }
+        if (requestCode == REQ_PICK_VK_DRIVER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                importCustomDriverZip(data.getData());
+            }
+            return;
+        }
         if (requestCode == REQ_PICK_GAME_DIR) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 Uri uri = data.getData();
@@ -453,6 +467,182 @@ public class OutRunActivity extends SDLActivity {
             }
             return activity.mPromptResult != null ? activity.mPromptResult : "EXIT";
         }
+    }
+
+    private String readActiveDriverLabel() {
+        File cfg = new File(getFilesDir(), "gpu_driver.txt");
+        if (!cfg.isFile()) {
+            return "System Default";
+        }
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(cfg), StandardCharsets.UTF_8))) {
+            String dir = br.readLine();
+            String so = br.readLine();
+            String name = br.readLine();
+            if (dir == null || so == null || dir.trim().isEmpty() || so.trim().isEmpty()) {
+                return "System Default";
+            }
+            return (name != null && !name.trim().isEmpty()) ? name.trim() : so.trim();
+        } catch (Exception e) {
+            return "System Default";
+        }
+    }
+
+    private void resetCustomDriver() {
+        File cfg = new File(getFilesDir(), "gpu_driver.txt");
+        File sentinel = new File(getFilesDir(), "gpu_driver_loading.sentinel");
+        if (cfg.exists()) cfg.delete();
+        if (sentinel.exists()) sentinel.delete();
+        showInfoDialog("Vulkan Driver Reset",
+                "Reset to System Default Vulkan.\n\nClose and relaunch the app for this change to take effect.");
+    }
+
+    private void showInfoDialog(final String title, final String message) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle(title)
+                        .setMessage(message)
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        });
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File c : children) deleteRecursive(c);
+        }
+        f.delete();
+    }
+
+    private void importCustomDriverZip(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File tmpDir = new File(getFilesDir(), "gpu_drivers/importing");
+                File activeDir = new File(getFilesDir(), "gpu_drivers/active");
+                try {
+                    deleteRecursive(tmpDir);
+                    if (!tmpDir.mkdirs()) {
+                        showInfoDialog("Driver Import Failed", "Could not create app-private driver directory.");
+                        return;
+                    }
+                    String metaJson = null;
+                    try (InputStream is = getContentResolver().openInputStream(uri);
+                         ZipInputStream zis = new ZipInputStream(is)) {
+                        if (is == null) {
+                            showInfoDialog("Driver Import Failed", "Could not open selected archive.");
+                            return;
+                        }
+                        byte[] buf = new byte[16384];
+                        ZipEntry entry;
+                        while ((entry = zis.getNextEntry()) != null) {
+                            if (entry.isDirectory()) {
+                                zis.closeEntry();
+                                continue;
+                            }
+                            String rawName = entry.getName().replace('\\', '/');
+                            if (rawName.contains("..")) {
+                                zis.closeEntry();
+                                continue;
+                            }
+                            int slash = rawName.lastIndexOf('/');
+                            String baseName = (slash >= 0) ? rawName.substring(slash + 1) : rawName;
+                            if ("meta.json".equalsIgnoreCase(baseName)) {
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                int n;
+                                while ((n = zis.read(buf)) > 0) baos.write(buf, 0, n);
+                                metaJson = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                            } else if (baseName.endsWith(".so")) {
+                                File outFile = new File(tmpDir, baseName);
+                                try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
+                                    int n;
+                                    while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                                }
+                            }
+                            zis.closeEntry();
+                        }
+                    }
+                    if (metaJson == null || metaJson.isEmpty()) {
+                        deleteRecursive(tmpDir);
+                        showInfoDialog("Invalid Driver Package", "Selected .zip is missing meta.json.");
+                        return;
+                    }
+                    JSONObject meta = new JSONObject(metaJson);
+                    String libName = meta.optString("libraryName", "").trim();
+                    String drvName = meta.optString("name", libName).trim();
+                    if (libName.isEmpty() || libName.contains("/") || libName.contains("..")) {
+                        deleteRecursive(tmpDir);
+                        showInfoDialog("Invalid Driver Package", "meta.json is missing a valid libraryName.");
+                        return;
+                    }
+                    File libFile = new File(tmpDir, libName);
+                    if (!libFile.isFile()) {
+                        deleteRecursive(tmpDir);
+                        showInfoDialog("Invalid Driver Package", "Driver library '" + libName + "' was not found in the .zip.");
+                        return;
+                    }
+                    deleteRecursive(activeDir);
+                    if (!tmpDir.renameTo(activeDir)) {
+                        deleteRecursive(tmpDir);
+                        showInfoDialog("Driver Import Failed", "Could not activate extracted driver files.");
+                        return;
+                    }
+                    File sentinel = new File(getFilesDir(), "gpu_driver_loading.sentinel");
+                    if (sentinel.exists()) sentinel.delete();
+                    File cfg = new File(getFilesDir(), "gpu_driver.txt");
+                    try (FileOutputStream fos = new FileOutputStream(cfg, false)) {
+                        String content = activeDir.getAbsolutePath() + "\n" + libName + "\n" + drvName + "\n";
+                        fos.write(content.getBytes(StandardCharsets.UTF_8));
+                    }
+                    showInfoDialog("Vulkan Driver Installed",
+                            "Active on next launch:\n" + drvName + "\n(" + libName + ")\n\n"
+                                    + "If a custom driver fails to boot, the app automatically falls back to System Default.");
+                } catch (Exception e) {
+                    deleteRecursive(tmpDir);
+                    showInfoDialog("Driver Import Failed", e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    public void openCustomDriverDialog() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                String current = readActiveDriverLabel();
+                new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Custom Vulkan Driver (.zip)")
+                        .setMessage("Active: " + current + "\n\nSupports AdrenoTools .zip packages (Mesa Turnip for Adreno & PanVK for Mali). Changes apply on next launch with automatic crash-guard fallback.")
+                        .setPositiveButton("Pick Driver (.zip)", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                try {
+                                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                    intent.setType("*/*");
+                                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
+                                    startActivityForResult(intent, REQ_PICK_VK_DRIVER);
+                                } catch (Exception e) {
+                                    showInfoDialog("Picker Unavailable", "Could not open document picker: " + e.getMessage());
+                                }
+                            }
+                        })
+                        .setNeutralButton("Reset to System Default", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                resetCustomDriver();
+                            }
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+            }
+        });
     }
 
     private void applyImmersiveMode() {
