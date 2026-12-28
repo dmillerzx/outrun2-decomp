@@ -186,7 +186,8 @@ public:
     bool set_movie_frame(const std::uint8_t* rgba, std::uint32_t w, std::uint32_t h) override { return outrun::ps5_runtime::ps5_renderer_set_movie_frame(r_, rgba, w, h); }
     bool set_pc_scene(std::function<void()> scene) override { return outrun::ps5_runtime::ps5_renderer_set_pc_scene(r_, std::move(scene)); }
     bool draw() override {
-        if (g_android_paused_.load(std::memory_order_acquire)) {
+        if (g_android_paused_.load(std::memory_order_acquire) ||
+            !g_android_surface_ready_.load(std::memory_order_acquire)) {
             return true;
         }
         host_.widescreen = outrun::ps5_runtime::g_widescreen;
@@ -200,6 +201,11 @@ public:
         // Pace slightly ahead of 60 Hz (16.0 ms) so VK_PRESENT_MODE_FIFO_KHR vsync
         // locks cleanly at 60.0 FPS without sleep jitter stealing GPU/acquire margin.
         target_time = std::max(clock::now(), target_time + std::chrono::nanoseconds(16000000));
+
+        if (g_android_paused_.load(std::memory_order_acquire) ||
+            !g_android_surface_ready_.load(std::memory_order_acquire)) {
+            return true;
+        }
 
         auto result = outrun::ps5_runtime::ps5_renderer_draw(r_);
         if (!result) {
@@ -235,6 +241,7 @@ public:
     void cycle_pc_diagnostic() override {}
     void disable_pc_specialised_shaders() override {}
     static std::atomic<bool> g_android_paused_;
+    static std::atomic<bool> g_android_surface_ready_;
     static std::atomic<bool> g_android_quit_;
 private:
     outrun::ps5_runtime::Ps5Renderer& r_;
@@ -243,26 +250,52 @@ private:
     unsigned draw_count_{0};
 };
 std::atomic<bool> AndroidPresenter::g_android_paused_{false};
+std::atomic<bool> AndroidPresenter::g_android_surface_ready_{true};
 std::atomic<bool> AndroidPresenter::g_android_quit_{false};
 
 class AndroidAudioOutput final : public rt::AudioOutput {
 public:
-    bool open(std::string& e) override { paused_.store(false, std::memory_order_release); return audio_.open(e); }
+    bool open(std::string& e) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool start_paused = AndroidPresenter::g_android_paused_.load(std::memory_order_acquire) ||
+                                  !AndroidPresenter::g_android_surface_ready_.load(std::memory_order_acquire);
+        paused_.store(start_paused, std::memory_order_release);
+        if (!audio_.open(e)) return false;
+        if (start_paused) audio_.pause(true);
+        return true;
+    }
     bool submit(const std::vector<std::int16_t>& pcm, std::string& e) override {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (paused_.load(std::memory_order_acquire)) return true;
         return audio_.submit(pcm, e);
     }
     void pause(bool paused) {
+        std::lock_guard<std::mutex> lock(mutex_);
         paused_.store(paused, std::memory_order_release);
         audio_.pause(paused);
     }
-    void close() override { paused_.store(true, std::memory_order_release); audio_.close(); }
-    std::uint64_t submitted_frames() const override { return audio_.submitted_frames(); }
-    std::size_t queued_frames() const override { return audio_.queued_frames(); }
+    void close() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        paused_.store(true, std::memory_order_release);
+        audio_.close();
+    }
+    std::uint64_t submitted_frames() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return audio_.submitted_frames();
+    }
+    std::size_t queued_frames() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return audio_.queued_frames();
+    }
 private:
+    mutable std::mutex mutex_;
     outrun::ps5_runtime::Ps5Audio audio_;
     std::atomic<bool> paused_{false};
 };
+
+static std::mutex g_lifecycle_mutex;
+static outrun::ps5_runtime::Ps5Renderer* g_active_renderer = nullptr;
+static AndroidAudioOutput* g_active_audio = nullptr;
 
 static bool android_file_exists(const std::string& path) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -426,6 +459,52 @@ Java_org_outrun2_c2c_OutRunActivity_nativeSetTouch(JNIEnv*, jclass, jlong mask) 
     g_touch_state.store(static_cast<std::uint64_t>(mask), std::memory_order_relaxed);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeOnActivityPaused(JNIEnv*, jclass, jboolean paused) {
+    const bool is_paused = (paused == JNI_TRUE);
+    AndroidPresenter::g_android_paused_.store(is_paused, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+    if (g_active_audio) {
+        const bool should_pause_audio = is_paused ||
+            !AndroidPresenter::g_android_surface_ready_.load(std::memory_order_acquire) ||
+            AndroidPresenter::g_android_quit_.load(std::memory_order_acquire);
+        g_active_audio->pause(should_pause_audio);
+    }
+    if (g_active_renderer) {
+        LOGI("Activity %s: %s Vulkan presentation", is_paused ? "paused" : "resumed", is_paused ? "pausing" : "resuming");
+        outrun::ps5_runtime::ps5_renderer_android_set_paused(*g_active_renderer, is_paused);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeOnSurfaceDestroyed(JNIEnv*, jclass) {
+    AndroidPresenter::g_android_surface_ready_.store(false, std::memory_order_release);
+    AndroidPresenter::g_android_paused_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+    if (g_active_audio) {
+        g_active_audio->pause(true);
+    }
+    if (g_active_renderer) {
+        LOGI("Surface destroying: synchronously releasing Vulkan swapchain and surface");
+        outrun::ps5_runtime::ps5_renderer_android_release_surface(*g_active_renderer);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeOnSurfaceReady(JNIEnv*, jclass) {
+    AndroidPresenter::g_android_surface_ready_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+    if (g_active_renderer) {
+        LOGI("Surface ready: scheduling clean Vulkan swapchain recreate");
+        outrun::ps5_runtime::ps5_renderer_android_surface_ready(*g_active_renderer);
+    }
+    if (g_active_audio &&
+        !AndroidPresenter::g_android_paused_.load(std::memory_order_acquire) &&
+        !AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
+        g_active_audio->pause(false);
+    }
+}
+
 extern "C" int SDL_main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
@@ -445,7 +524,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     outrun::platform::native_network_set_platform(outrun::platform::pc_network_bsd_platform());
     outrun::android_runtime::pack_http_install();
     AndroidPresenter::g_android_quit_.store(false, std::memory_order_release);
-    AndroidPresenter::g_android_paused_.store(false, std::memory_order_release);
+
+    // Handle Android pause/resume and Vulkan surface lifecycle explicitly from OutRunActivity
+    // instead of letting SDL_PumpEvents deadlock SDLThread during pause transitions.
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "0");
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) < 0) {
         LOGE("Failed to initialize SDL: %s", SDL_GetError());
@@ -493,6 +576,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     LOGI("Created Vulkan fullscreen window (%dx%d)", target_w, target_h);
     outrun::render::vulkan::set_android_window(window);
     outrun::enhancements::set_vibration_output([](float low, float high) {
+        if (AndroidPresenter::g_android_paused_.load(std::memory_order_acquire) ||
+            !AndroidPresenter::g_android_surface_ready_.load(std::memory_order_acquire)) {
+            trigger_android_haptics(0.0f, 0.0f, true);
+            return;
+        }
         trigger_android_haptics(low, high);
     });
 
@@ -531,6 +619,16 @@ extern "C" int SDL_main(int argc, char* argv[]) {
 
     rt::GameHost diag{};
     AndroidAudioOutput audio;
+    {
+        std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+        g_active_audio = &audio;
+    }
+    struct ActiveAudioGuard {
+        ~ActiveAudioGuard() {
+            std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+            g_active_audio = nullptr;
+        }
+    } active_audio_guard;
     diag.audio_output = &audio;
     diag.save_directory = rt::home() + "/SaveGame";
     diag.widescreen = true; // Default to 16:9 widescreen
@@ -543,8 +641,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     };
 
     static std::uint64_t last_held = 0;
-    outrun::ps5_runtime::Ps5Renderer* active_renderer = nullptr;
-    diag.read_pad = [&controller, &active_renderer, &audio] {
+    diag.read_pad = [&controller, &audio] {
         static std::uint64_t held_keys = 0;
         static std::uint64_t tap_keys = 0;
         auto map_scancode = [](SDL_Scancode sc) -> std::uint64_t {
@@ -568,28 +665,12 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 if (ev.type == SDL_QUIT || ev.type == SDL_APP_TERMINATING) {
                     LOGI("Quit event received (type=0x%x): stopping audio and exiting runtime", ev.type);
                     AndroidPresenter::g_android_quit_.store(true, std::memory_order_release);
-                    AndroidPresenter::g_android_paused_.store(false, std::memory_order_release);
                     trigger_android_haptics(0.0f, 0.0f, true);
                     audio.pause(true);
-                } else if (ev.type == SDL_APP_WILLENTERBACKGROUND || ev.type == SDL_APP_DIDENTERBACKGROUND) {
-                    if (!AndroidPresenter::g_android_paused_.exchange(true, std::memory_order_acq_rel)) {
-                        LOGI("App entering background: suspending Vulkan surface, audio, and haptics");
-                        trigger_android_haptics(0.0f, 0.0f, true);
-                        audio.pause(true);
-                        if (active_renderer) {
-                            outrun::ps5_runtime::ps5_renderer_android_set_paused(*active_renderer, true);
-                        }
-                    }
-                } else if (ev.type == SDL_APP_WILLENTERFOREGROUND || ev.type == SDL_APP_DIDENTERFOREGROUND) {
-                    if (AndroidPresenter::g_android_paused_.exchange(false, std::memory_order_acq_rel)) {
-                        LOGI("App entering foreground: resuming Vulkan surface and audio");
-                        if (active_renderer) {
-                            outrun::ps5_runtime::ps5_renderer_android_set_paused(*active_renderer, false);
-                        }
-                        if (!AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
-                            audio.pause(false);
-                        }
-                    }
+                } else if (ev.type == SDL_APP_WILLENTERBACKGROUND || ev.type == SDL_APP_DIDENTERBACKGROUND ||
+                           ev.type == SDL_APP_WILLENTERFOREGROUND || ev.type == SDL_APP_DIDENTERFOREGROUND) {
+                    // Handled synchronously via OutRunActivity JNI lifecycle callbacks so queued
+                    // SDL events can never race ANativeWindow teardown or overwrite live resume state.
                 } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
                     SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller);
                     if (joy && SDL_JoystickInstanceID(joy) == ev.cdevice.which) {
@@ -614,11 +695,21 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         };
         SDL_PumpEvents();
         process_events();
-        while (AndroidPresenter::g_android_paused_.load(std::memory_order_acquire) &&
-               !AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
-            SDL_Delay(20);
-            SDL_PumpEvents();
-            process_events();
+        const auto is_suspended = []() {
+            return AndroidPresenter::g_android_paused_.load(std::memory_order_acquire) ||
+                   !AndroidPresenter::g_android_surface_ready_.load(std::memory_order_acquire);
+        };
+        if (is_suspended() && !AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
+            trigger_android_haptics(0.0f, 0.0f, true);
+            audio.pause(true);
+            while (is_suspended() && !AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
+                SDL_Delay(20);
+                SDL_PumpEvents();
+                process_events();
+            }
+            if (!AndroidPresenter::g_android_quit_.load(std::memory_order_acquire)) {
+                audio.pause(false);
+            }
         }
         rt::PadSnapshot p{};
         p.quit_requested = AndroidPresenter::g_android_quit_.load(std::memory_order_acquire);
@@ -924,7 +1015,29 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 }
                 break;
             }
-            active_renderer = &renderer;
+            struct ActiveRendererGuard {
+                outrun::ps5_runtime::Ps5Renderer& r;
+                explicit ActiveRendererGuard(outrun::ps5_runtime::Ps5Renderer& renderer_ref) : r(renderer_ref) {
+                    std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+                    g_active_renderer = &r;
+                    if (!AndroidPresenter::g_android_surface_ready_.load(std::memory_order_acquire)) {
+                        outrun::ps5_runtime::ps5_renderer_android_release_surface(r);
+                    } else if (AndroidPresenter::g_android_paused_.load(std::memory_order_acquire)) {
+                        outrun::ps5_runtime::ps5_renderer_android_set_paused(r, true);
+                    }
+                }
+                ~ActiveRendererGuard() {
+                    {
+                        std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+                        if (g_active_renderer == &r) {
+                            g_active_renderer = nullptr;
+                        }
+                    }
+                    if (r.impl) {
+                        outrun::ps5_runtime::ps5_renderer_shutdown(r);
+                    }
+                }
+            } active_renderer_guard(renderer);
 
             if (auto* vk = outrun::ps5_runtime::ps5_renderer_api_device(renderer)) {
                 video.set_msaa_available(vk->msaa_available(2), vk->msaa_available(4));
@@ -946,7 +1059,6 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             if (!rt::bind_frontend_timing(context.event_function36.frontend_sprites, data) ||
                 !outrun::ps5_runtime::ps5_renderer_attach_frontend_sprites(renderer, context.event_function36.frontend_sprites)) {
                 LOGE("Failed to attach frontend sprites!");
-                outrun::ps5_runtime::ps5_renderer_shutdown(renderer);
                 if (android_show_startup_prompt("Renderer Error", "Failed to attach frontend sprites.", false) == "RETRY") {
                     retry_requested = true;
                     continue;
@@ -966,7 +1078,6 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             rt::RuntimeBinding binding{};
             if (!rt::bind_runtime(diag, context, binding)) {
                 LOGE("Failed to bind runtime!");
-                outrun::ps5_runtime::ps5_renderer_shutdown(renderer);
                 if (android_show_startup_prompt("Runtime Error", "Failed to bind native runtime services.", false) == "RETRY") {
                     retry_requested = true;
                     continue;
@@ -979,7 +1090,6 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             std::string fe_error;
             if (!rt::open_frontend(diag, context, retail, &data.fonts, fe, fe_phase, fe_error)) {
                 LOGE("Failed to open frontend: %s", fe_error.c_str());
-                outrun::ps5_runtime::ps5_renderer_shutdown(renderer);
                 std::string msg = "Failed to open frontend (" + std::string(fe_phase ? fe_phase : "?") + "): " + fe_error;
                 if (!g_log_path.empty()) msg += "\n\nLog: " + g_log_path;
                 if (android_show_startup_prompt("Frontend Error", msg, false) == "RETRY") {
@@ -997,9 +1107,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                  rc, int(diag.render_failed), int(diag.audio_open), diag.movie_error.c_str(), diag.music_error.c_str());
 
             rt::close_frontend(diag, context, fe);
-            active_renderer = nullptr;
             outrun::enhancements::set_video_backend(nullptr);
-            outrun::ps5_runtime::ps5_renderer_shutdown(renderer);
             break;
         } catch (const std::exception& e) {
             LOGE("Unhandled C++ exception during startup/runtime: %s", e.what());

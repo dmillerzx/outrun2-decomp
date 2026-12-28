@@ -118,6 +118,13 @@ bool finish_frame(RendererImpl& r,bool rasterize,std::chrono::steady_clock::time
         {std::lock_guard<std::mutex> g(r.stats_mutex);r.stats.last_record_ns=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(recorded-begin).count());}
         if(!rasterize)return true;
         auto& display=*r.display;
+#if defined(OR2_PS5_VULKAN) && (defined(__ANDROID__) || defined(ANDROID))
+        auto android_surface_lock=display.context().android_surface_guard();
+        if(display.context().android_suspended()){
+            display.context().submit();
+            return true;
+        }
+#endif
 #ifdef OR2_FSR_FRAMEGEN
         const bool generate=r.device->frame_generation_enabled();
         if(generate){

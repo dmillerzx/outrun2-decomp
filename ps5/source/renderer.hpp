@@ -119,6 +119,8 @@ Ps5RendererStats ps5_renderer_stats(const Ps5Renderer& renderer);
 void ps5_renderer_shutdown(Ps5Renderer& renderer);
 #if defined(__ANDROID__) || defined(ANDROID)
 void ps5_renderer_android_set_paused(Ps5Renderer& renderer,bool paused);
+void ps5_renderer_android_release_surface(Ps5Renderer& renderer);
+void ps5_renderer_android_surface_ready(Ps5Renderer& renderer);
 #endif
 
 } // namespace outrun::ps5_runtime

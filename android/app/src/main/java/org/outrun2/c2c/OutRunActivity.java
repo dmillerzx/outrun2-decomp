@@ -1,6 +1,7 @@
 package org.outrun2.c2c;
 
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
@@ -10,6 +11,7 @@ import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.KeyEvent;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -21,6 +23,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 public class OutRunActivity extends SDLActivity {
     private static final int REQ_PICK_GAME_DIR = 4101;
@@ -31,6 +34,11 @@ public class OutRunActivity extends SDLActivity {
 
     /** Pushes the onscreen-controls PadButton mask to native (see android/source/main.cpp). */
     public static native void nativeSetTouch(long mask);
+
+    /** Synchronously notifies native Vulkan lifecycle before ANativeWindow teardown / on pause & resume. */
+    public static native void nativeOnActivityPaused(boolean paused);
+    public static native void nativeOnSurfaceDestroyed();
+    public static native void nativeOnSurfaceReady();
 
     /** Streams a chunk of an in-app HD pack HTTP GET response back to native pack_http.cpp. */
     public static native boolean nativeHttpChunk(long nativeCtx, byte[] data, int len, long total);
@@ -196,8 +204,40 @@ public class OutRunActivity extends SDLActivity {
     }
 
     @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new SDLSurface(context) {
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                if (!SDLActivity.mBrokenLibraries) {
+                    nativeOnSurfaceDestroyed();
+                }
+                super.surfaceDestroyed(holder);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                super.surfaceChanged(holder, format, width, height);
+                if (!SDLActivity.mBrokenLibraries && mIsSurfaceReady && width > 0 && height > 0) {
+                    nativeOnSurfaceReady();
+                }
+            }
+        };
+    }
+
+    @Override
+    protected void onPause() {
+        if (!SDLActivity.mBrokenLibraries) {
+            nativeOnActivityPaused(true);
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        if (!SDLActivity.mBrokenLibraries) {
+            nativeOnActivityPaused(false);
+        }
         if (mTouchOverlay != null) {
             mTouchOverlay.refreshVisibility();
         }

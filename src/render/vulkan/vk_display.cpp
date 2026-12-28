@@ -86,6 +86,7 @@ void VulkanDisplay::rectangle(const Texture& texture,int x,int y,int w,int h,boo
 void VulkanDisplay::rgba(const void* key,const std::uint8_t* rgba,unsigned w,unsigned h,int x,int y,int ow,int oh){rectangle(upload(key,rgba,w,h,true),x,y,ow,oh,true);}
 void VulkanDisplay::pc_frame(const Texture& texture,int x,int y,int w,int h){rectangle(texture,x,y,w,h,false);}
 bool VulkanDisplay::present(std::string& error){
+    struct ResetOutput { Texture& out; ~ResetOutput(){ out.reset(); } } reset_output{output_};
     try{
         if(!output_){context_->submit();return true;}
         if(clear_pending_){clear_pending_=false;context_->clear({output_,{}},1,0xff000000,1,0);}

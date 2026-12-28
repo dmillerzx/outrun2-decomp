@@ -562,9 +562,30 @@ void ps5_renderer_shutdown(Ps5Renderer& renderer){
 void ps5_renderer_android_set_paused(Ps5Renderer& renderer,bool paused){
     auto* r=static_cast<RendererImpl*>(renderer.impl);
     if(!r||!r->display)return;
-    renderer_settle(r);
-    r->display->context().set_android_paused(paused);
-    if(paused)r->display->context().release_android_surface();
+    try{
+        r->display->context().set_android_paused(paused);
+    }catch(const std::exception& e){
+        std::fprintf(stderr,"[vk-android] set_paused(%d) error: %s\n",int(paused),e.what());
+    }catch(...){}
+}
+void ps5_renderer_android_release_surface(Ps5Renderer& renderer){
+    auto* r=static_cast<RendererImpl*>(renderer.impl);
+    if(!r||!r->display)return;
+    try{
+        r->display->context().set_android_paused(true);
+        r->display->context().release_android_surface();
+    }catch(const std::exception& e){
+        std::fprintf(stderr,"[vk-android] release_surface error: %s\n",e.what());
+    }catch(...){}
+}
+void ps5_renderer_android_surface_ready(Ps5Renderer& renderer){
+    auto* r=static_cast<RendererImpl*>(renderer.impl);
+    if(!r||!r->display)return;
+    try{
+        r->display->context().set_android_surface_ready(true);
+    }catch(const std::exception& e){
+        std::fprintf(stderr,"[vk-android] surface_ready error: %s\n",e.what());
+    }catch(...){}
 }
 #endif
 void ps5_renderer_set_pc_sprites(Ps5Renderer&,bool on){g_pc_sprites=on;}

@@ -888,6 +888,9 @@ Texture Context::image(unsigned w,unsigned h,unsigned levels,unsigned layers,VkF
     require(vkCreateImageView(device_,&view,nullptr,&t->view),"Create image view");return t;
 }
 void Context::start_recording(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
+#endif
     if(recording_)return;
     poll();
     auto& f=frames_[frame_];
@@ -949,6 +952,9 @@ void Context::retire(Frame& f){
     for(auto& [_,listener]:listeners_)listener(f.epoch,samples);
 }
 void Context::poll(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
+#endif
     // Retire in submission order so listeners see epochs ascending.
     // frame_ is the oldest slot: the next to record, after the newer ones.
     for(unsigned k=0;k<FramesInFlight;++k){auto& f=frames_[(frame_+k)%FramesInFlight];
@@ -1709,9 +1715,12 @@ void Context::begin_occlusion(){
 }
 unsigned Context::end_occlusion(){auto& f=frames_[frame_];vkCmdEndQuery(command_,f.occlusion,f.queries);query_live_=false;return f.queries++;}
 void Context::submit(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
+#endif
     if(!recording_)return;
     {auto& pcs=pending_clears_for(this);while(!pcs.empty()){const auto prev=pcs.front().target;target(prev,false);}}
-    end_pass();auto& f=frames_[frame_];
+    end_pass();active_={};auto& f=frames_[frame_];
     if(f.timestamps)vkCmdWriteTimestamp(command_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,f.timestamps,1);
 #ifdef OR2_PS5_PAYLOAD
     static unsigned submissions=0;++submissions;const bool trace=submissions<=4||trace_submission_;trace_submission_=false;
@@ -1741,7 +1750,10 @@ void Context::submit(){
             g_android_first_present_logged=true;
             std::fprintf(stdout,"[vk-android] first swapchain present result=%d (image=%u)\n",int(pres_res),swap_index_);
         }
-        if(pres_res==VK_ERROR_OUT_OF_DATE_KHR||pres_res==VK_ERROR_SURFACE_LOST_KHR){
+        if(pres_res==VK_ERROR_SURFACE_LOST_KHR){
+            android_surface_recreate_.store(true,std::memory_order_release);
+            swapchain_stale_=true;
+        }else if(pres_res==VK_ERROR_OUT_OF_DATE_KHR){
             swapchain_stale_=true;
         }else if(pres_res!=VK_SUCCESS&&pres_res!=VK_SUBOPTIMAL_KHR){
             require(pres_res,"Present Vulkan frame");
@@ -1765,6 +1777,9 @@ void Context::finish(){
     wait_submitted();
 }
 void Context::wait_submitted(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
+#endif
     {
 #ifdef OR2_PS5_PAYLOAD
         const runtime::ProfileScope wait(runtime::profile_key(runtime::ProfileRenderer,0,runtime::ProfPcFence));
@@ -1933,36 +1948,85 @@ void Context::setup_display(unsigned width,unsigned height){
 }
 #if defined(__ANDROID__) || defined(ANDROID)
 void Context::release_android_surface(){
+    android_surface_ready_.store(false,std::memory_order_release);
+    android_surface_recreate_.store(true,std::memory_order_release);
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
     if(device_==VK_NULL_HANDLE)return;
-    finish();
+    if(swapchain_==VK_NULL_HANDLE&&surface_==VK_NULL_HANDLE&&swap_images_.empty()&&rendered_.empty()){
+        acquired_live_=false;swapchain_stale_=true;return;
+    }
+    const VkResult idle_res=vkDeviceWaitIdle(device_);
+    if(idle_res!=VK_SUCCESS){
+        std::fprintf(stderr,"[vk-android] release_android_surface vkDeviceWaitIdle returned %d\n",int(idle_res));
+    }
+    if(recording_&&acquired_live_){
+        auto& cur=frames_[frame_];
+        for(auto framebuffer:cur.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);
+        cur.framebuffers.clear();
+        cur.retained.clear();
+        active_={};pass_live_=pass_parallel_=false;recording_=false;
+    }
     for(unsigned k=0;k<FramesInFlight;++k){auto& f=frames_[k];
-        retire(f);for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);f.framebuffers.clear();}
+        if(k!=frame_||!recording_){
+            for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);
+            f.framebuffers.clear();
+            f.retained.clear();
+        }}
+    if(!recording_)active_={};
     for(auto s:rendered_)if(s!=VK_NULL_HANDLE)vkDestroySemaphore(device_,s,nullptr);
     rendered_.clear();
     swap_images_.clear();
     if(swapchain_!=VK_NULL_HANDLE){vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;}
     if(surface_!=VK_NULL_HANDLE){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;}
-    acquired_live_=false;swapchain_stale_=false;
+    acquired_live_=false;swapchain_stale_=true;
+    std::fprintf(stdout,"[vk-android] surface and swapchain released cleanly\n");
 }
 #endif
 void Context::recreate_swapchain(){
 #if defined(__ANDROID__) || defined(ANDROID)
-    if(device_==VK_NULL_HANDLE||android_paused_)return;
-    vkDeviceWaitIdle(device_);
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
+    if(device_==VK_NULL_HANDLE||android_paused_.load(std::memory_order_acquire)||!android_surface_ready_.load(std::memory_order_acquire)){
+        swapchain_stale_=true;
+        return;
+    }
+    const VkResult idle_res=vkDeviceWaitIdle(device_);
+    if(idle_res!=VK_SUCCESS){
+        std::fprintf(stderr,"[vk-android] recreate_swapchain vkDeviceWaitIdle failed: %d\n",int(idle_res));
+        swapchain_stale_=true;
+        return;
+    }
     for(unsigned k=0;k<FramesInFlight;++k){auto& f=frames_[k];
-        if(k!=frame_||!recording_){retire(f);for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);f.framebuffers.clear();}}
+        if(k!=frame_||!recording_){
+            retire(f);
+            for(auto framebuffer:f.framebuffers)vkDestroyFramebuffer(device_,framebuffer,nullptr);
+            f.framebuffers.clear();
+            f.retained.clear();
+        }}
+    if(!recording_)active_={};
     for(auto s:rendered_)if(s!=VK_NULL_HANDLE)vkDestroySemaphore(device_,s,nullptr);
     rendered_.clear();
     swap_images_.clear();
-    swapchain_stale_=false;
+    swapchain_stale_=true;
+    const bool force_surface=android_surface_recreate_.exchange(false,std::memory_order_acq_rel);
+    if(force_surface){
+        if(swapchain_!=VK_NULL_HANDLE){vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;}
+        if(surface_!=VK_NULL_HANDLE){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;}
+    }
     VkSurfaceCapabilitiesKHR caps{};
     VkResult cap_res=(surface_!=VK_NULL_HANDLE)?vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_,surface_,&caps):VK_ERROR_SURFACE_LOST_KHR;
     if(cap_res==VK_ERROR_SURFACE_LOST_KHR||surface_==VK_NULL_HANDLE){
         if(swapchain_!=VK_NULL_HANDLE){vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;}
         if(surface_!=VK_NULL_HANDLE){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;}
-        if(!g_android_window||!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(g_android_window),instance_,&surface_))return;
+        if(!g_android_window||!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(g_android_window),instance_,&surface_)){
+            android_surface_recreate_.store(true,std::memory_order_release);
+            return;
+        }
         cap_res=vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_,surface_,&caps);
-        if(cap_res!=VK_SUCCESS){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;return;}
+        if(cap_res!=VK_SUCCESS){
+            vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;
+            android_surface_recreate_.store(true,std::memory_order_release);
+            return;
+        }
     }else if(cap_res!=VK_SUCCESS){
         return;
     }
@@ -1993,20 +2057,42 @@ void Context::recreate_swapchain(){
     swap.compositeAlpha=choose_composite_alpha(caps.supportedCompositeAlpha);
     swap.presentMode=VK_PRESENT_MODE_FIFO_KHR;swap.clipped=VK_TRUE;swap.oldSwapchain=old_swap;
     VkSwapchainKHR new_swap=VK_NULL_HANDLE;
-    if(vkCreateSwapchainKHR(device_,&swap,nullptr,&new_swap)!=VK_SUCCESS)return;
+    const VkResult create_res=vkCreateSwapchainKHR(device_,&swap,nullptr,&new_swap);
+    if(create_res!=VK_SUCCESS){
+        if(old_swap!=VK_NULL_HANDLE){vkDestroySwapchainKHR(device_,old_swap,nullptr);swapchain_=VK_NULL_HANDLE;}
+        if(create_res==VK_ERROR_SURFACE_LOST_KHR||create_res==VK_ERROR_NATIVE_WINDOW_IN_USE_KHR){
+            if(surface_!=VK_NULL_HANDLE){vkDestroySurfaceKHR(instance_,surface_,nullptr);surface_=VK_NULL_HANDLE;}
+            android_surface_recreate_.store(true,std::memory_order_release);
+        }
+        std::fprintf(stderr,"[vk-android] vkCreateSwapchainKHR failed during recreate: %d\n",int(create_res));
+        return;
+    }
     if(old_swap!=VK_NULL_HANDLE)vkDestroySwapchainKHR(device_,old_swap,nullptr);
     swapchain_=new_swap;
-    if(vkGetSwapchainImagesKHR(device_,swapchain_,&count,nullptr)!=VK_SUCCESS)return;
+    if(vkGetSwapchainImagesKHR(device_,swapchain_,&count,nullptr)!=VK_SUCCESS||count==0){
+        vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;return;
+    }
     std::vector<VkImage> handles(count);
-    if(vkGetSwapchainImagesKHR(device_,swapchain_,&count,handles.data())!=VK_SUCCESS)return;
+    if(vkGetSwapchainImagesKHR(device_,swapchain_,&count,handles.data())!=VK_SUCCESS){
+        vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;return;
+    }
     for(auto handle:handles){
         auto image=std::make_shared<Image>();image->device=device_;image->image=handle;
         image->width=display_width_;image->height=display_height_;image->format=format->format;image->owned=false;
         swap_images_.push_back(image);
     }
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    rendered_.resize(swap_images_.size());
-    for(auto& s:rendered_)require(vkCreateSemaphore(device_,&semaphore,nullptr,&s),"Create present semaphore");
+    rendered_.resize(swap_images_.size(),VK_NULL_HANDLE);
+    for(auto& s:rendered_){
+        if(vkCreateSemaphore(device_,&semaphore,nullptr,&s)!=VK_SUCCESS){
+            for(auto created:rendered_)if(created!=VK_NULL_HANDLE)vkDestroySemaphore(device_,created,nullptr);
+            rendered_.clear();swap_images_.clear();
+            vkDestroySwapchainKHR(device_,swapchain_,nullptr);swapchain_=VK_NULL_HANDLE;
+            return;
+        }
+    }
+    swapchain_stale_=false;
+    std::fprintf(stdout,"[vk-android] recreated swapchain %ux%u, %zu images\n",display_width_,display_height_,swap_images_.size());
 #endif
 }
 #ifdef OR2_VK_WINDOW
@@ -2063,6 +2149,9 @@ void Context::create_swapchain(){
 }
 #endif
 Texture Context::display_target(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
+#endif
     if(!native_)return host_display_;
     // Start (or continue) the recording first: it waits for the slot whose
     // acquire semaphore is reused below.
@@ -2087,21 +2176,27 @@ Texture Context::display_target(){
             require(result,"Acquire window image");
         }
 #elif defined(__ANDROID__) || defined(ANDROID)
-        if(android_paused_)return host_display_;
-        if(swapchain_==VK_NULL_HANDLE||swapchain_stale_)recreate_swapchain();
+        if(android_paused_.load(std::memory_order_acquire)||!android_surface_ready_.load(std::memory_order_acquire))return host_display_;
+        if(swapchain_==VK_NULL_HANDLE||swapchain_stale_||android_surface_recreate_.load(std::memory_order_acquire))recreate_swapchain();
         if(swapchain_==VK_NULL_HANDLE||swap_images_.empty())return host_display_;
+        bool acquired=false;
+        constexpr std::uint64_t AcquireTimeoutNs=50000000ull; // 50 ms bounded wait
         for(int attempt=0;attempt<2;++attempt){
             const auto acq_begin=std::chrono::steady_clock::now();
-            const VkResult acq_res=vkAcquireNextImageKHR(device_,swapchain_,std::numeric_limits<std::uint64_t>::max(),frames_[frame_].acquired,VK_NULL_HANDLE,&swap_index_);
+            const VkResult acq_res=vkAcquireNextImageKHR(device_,swapchain_,AcquireTimeoutNs,frames_[frame_].acquired,VK_NULL_HANDLE,&swap_index_);
             acquire_wait_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-acq_begin).count());
-            if(acq_res==VK_SUCCESS||acq_res==VK_SUBOPTIMAL_KHR)break;
+            if(acq_res==VK_SUCCESS||acq_res==VK_SUBOPTIMAL_KHR){acquired=true;break;}
+            if(acq_res==VK_TIMEOUT||acq_res==VK_NOT_READY)return host_display_;
             if(acq_res==VK_ERROR_OUT_OF_DATE_KHR||acq_res==VK_ERROR_SURFACE_LOST_KHR){
+                if(acq_res==VK_ERROR_SURFACE_LOST_KHR)android_surface_recreate_.store(true,std::memory_order_release);
+                swapchain_stale_=true;
                 recreate_swapchain();
                 if(swapchain_==VK_NULL_HANDLE||swap_images_.empty())return host_display_;
                 continue;
             }
             require(acq_res,"Acquire Android image");
         }
+        if(!acquired||swap_index_>=swap_images_.size())return host_display_;
 #else
         {
 #ifdef OR2_PS5_PAYLOAD
@@ -2125,6 +2220,9 @@ Texture Context::display_target(){
     return swap_images_[swap_index_];
 }
 void Context::present(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
+#endif
     copy_stats_frame();
 #ifdef OR2_VK_WINDOW
     if(native_&&acquired_live_)transition(swap_images_[swap_index_],VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

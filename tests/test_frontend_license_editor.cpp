@@ -68,6 +68,28 @@ int main(){try{
     req(cancel.tick()==2&&(cancel.license[0x3f4]&1)==0,"new license cancel clears occupied flag");
     Fixture existing;existing.init();existing.services.editing_existing=1;existing.ready=true;existing.tick();
     existing.input=1;existing.tick();req(existing.tick()==2&&(existing.license[0x3f4]&1),"existing edit cancellation retains slot");
+    // Original PC name cheats trigger on cancel (input==1) with exact uppercase name and revert to the backed-up name.
+    Fixture miles;miles.init();miles.services.editing_existing=1;miles.ready=true;miles.tick();
+    Bytes(miles.license.data(),miles.license.size()).putf(0x24,1234.0f);
+    std::memset(miles.license.data(),0,16);std::memcpy(miles.license.data(),"MILESANDMILES",14);
+    miles.input=1;miles.tick();
+    req(Bytes(miles.license.data(),miles.license.size()).f32(0x24)==1001234.0f,"MILESANDMILES cheat adds 1,000,000 miles on cancel");
+    req(std::memcmp(miles.license.data(),"ORIGINAL",9)==0,"MILESANDMILES restores original license name");
+    req(miles.tick()==2&&(miles.license[0x3f4]&1),"MILESANDMILES existing edit keeps slot occupied");
+    Fixture entirety;entirety.init();entirety.services.editing_existing=1;entirety.ready=true;entirety.tick();
+    std::memset(entirety.license.data(),0,16);std::memcpy(entirety.license.data(),"ENTIRETY",9);
+    entirety.input=1;entirety.tick();
+    req(entirety.license[0x28]==0xff&&entirety.license[0xbd]==0xff&&entirety.license[0x125]==6&&entirety.license[0x36e]==0x66,"ENTIRETY cheat unlocks all entries on cancel");
+    req(std::memcmp(entirety.license.data(),"ORIGINAL",9)==0,"ENTIRETY restores original license name");
+    req(entirety.tick()==2&&(entirety.license[0x3f4]&1),"ENTIRETY existing edit keeps slot occupied");
+    Fixture done_no_cheat;done_no_cheat.init();done_no_cheat.services.editing_existing=1;done_no_cheat.ready=true;done_no_cheat.tick();
+    std::memset(done_no_cheat.license.data(),0,16);std::memcpy(done_no_cheat.license.data(),"ENTIRETY",9);
+    done_no_cheat.bytes().put32(0x3c,4);done_no_cheat.input=0;done_no_cheat.tick();
+    req(done_no_cheat.license[0x28]==0&&std::memcmp(done_no_cheat.license.data(),"ENTIRETY",9)==0,"selecting DONE renames license without triggering cheat");
+    Fixture lower_no_cheat;lower_no_cheat.init();lower_no_cheat.services.editing_existing=1;lower_no_cheat.ready=true;lower_no_cheat.tick();
+    std::memset(lower_no_cheat.license.data(),0,16);std::memcpy(lower_no_cheat.license.data(),"entirety",9);
+    lower_no_cheat.input=1;lower_no_cheat.tick();
+    req(lower_no_cheat.license[0x28]==0,"lowercase entirety does not trigger case-sensitive cheat");
     Fixture done;done.init();done.ready=true;done.tick();done.bytes().put32(0x3c,4);done.input=0;done.tick();
     req(done.bytes().u32(0x38)==6,"accept plays exit before save");done.ready=false;
     req(done.tick()==0&&done.bytes().u32(0x38)==6,"save waits for authored exit");done.ready=true;

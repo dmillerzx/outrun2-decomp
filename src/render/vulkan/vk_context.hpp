@@ -202,7 +202,17 @@ public:
     void present();
 #if defined(__ANDROID__) || defined(ANDROID)
     void release_android_surface();
-    void set_android_paused(bool paused){android_paused_=paused;}
+    void set_android_paused(bool paused){android_paused_.store(paused,std::memory_order_release);}
+    void set_android_surface_ready(bool ready){
+        if(ready)android_surface_recreate_.store(true,std::memory_order_release);
+        android_surface_ready_.store(ready,std::memory_order_release);
+    }
+    bool android_suspended()const{
+        return android_paused_.load(std::memory_order_acquire)||!android_surface_ready_.load(std::memory_order_acquire);
+    }
+    std::unique_lock<std::recursive_mutex> android_surface_guard(){
+        return std::unique_lock<std::recursive_mutex>(android_surface_mutex_);
+    }
 #endif
     VkPipelineLayout pipeline_layout()const{return pipeline_layout_;}
     VkDevice device()const{return device_;}
@@ -366,7 +376,10 @@ private:
     // window, or the surface reported out of date / suboptimal).
     bool swapchain_stale_{}; int drawable_w_{},drawable_h_{};
 #if defined(__ANDROID__) || defined(ANDROID)
-    bool android_paused_{};
+    std::atomic<bool> android_paused_{false};
+    std::atomic<bool> android_surface_ready_{true};
+    std::atomic<bool> android_surface_recreate_{false};
+    std::recursive_mutex android_surface_mutex_;
 #endif
     unsigned display_width_{},display_height_{};
 };
