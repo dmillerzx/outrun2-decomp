@@ -20,7 +20,7 @@ body:
     id: gpu_driver
     attributes:
       label: GPU Driver (if applicable)
-      placeholder: e.g. Stock Adreno, Mali, or Mesa Turnip (Vulkan)
+      placeholder: e.g. Stock Adreno, Mali / PanVK, or Mesa Turnip (Vulkan)
   - type: input
     id: display_settings
     attributes:
