@@ -97,7 +97,7 @@ Only the unmodified **Steam PC** release of *OutRun 2006: Coast 2 Coast* works. 
 
 ## Features
 
-- **All Offline Core Modes**: **OutRun**, **Heart Attack**, **Time Attack**, **OutRun2SP**, and **Coast 2 Coast** run natively on Android (`arm64-v8a`). *(Community Online multiplayer / UPnP is not yet wired on Android.)*
+- **All Core Modes + Online / LAN**: **OutRun**, **Heart Attack**, **Time Attack**, **OutRun2SP**, **Coast 2 Coast**, **LAN** (UDP ports `41455..41457` with Wi-Fi `MulticastLock`), and community **Online** (`clarissa.port0.org` default via `online_server=`, with UPnP / chat / notices) run natively on Android (`arm64-v8a`). See [`android/README.md`](android/README.md#online--lan-multiplayer) for toggling `HIDE ONLINE TEXT` or changing the server.
 - **Arcade (*OutRun 2 SP SDX*), Xbox Bonus Courses & Visual Enhancements**: Optional Arcade textures/models (`arcade/`), Xbox bonus courses (`xbox/data2.cvm`), Scud Race F40 (`extra/scud.zip`), manually installed HD texture packs (`packs/*.zip`), selectable PlayStation / Xbox / Switch button icon packs, and custom FLAC / WAV music.
 - **Performance & Anti-Aliasing**: Race-loop CPU reductions (traffic, course objects, render queue, culling), >60 FPS interpolated cars/camera (60 Hz logic), and FXAA / SMAA / CMAA2 / MSAA options.
 - **OutRun2006Tweaks Suite**: Integrated natively (`hi_def_characters`, `double_side_shading_fix`, `lens_flare_path_fix`, `right_bunki_anim_fix`, `sky_glow`, `car_base_shadow`, `particle_rendering_fix`, `screen_edge_cull_fix`, `anisotropic_filtering`, `z_precision_fix`, `pegasus_clop_fix`).

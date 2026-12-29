@@ -25,7 +25,7 @@ Optimized for modern Android handheld gaming consoles, specifically the **Retroi
 
 This port requires original game assets from the **Steam** PC release of *OutRun 2006 Coast 2 Coast* (`OR2006C2C.EXE`, `Cars/`, `Stage/`, `Media/`, `Scripts/`, `Sprite/`, etc.).
 
-1. Install `outrun2-c2c-android-v1.0.7-preview.apk` on your device.
+1. Install `outrun2-c2c-android-*.apk` on your device.
 2. Copy your Steam PC game installation folder to any of these auto-scanned paths (or anywhere you prefer and pick it via **Choose Folder** inside the first-launch prompt):
    - MicroSD: `/storage/<SD_ID>/ROMs/ports/outrun2006/`
    - Internal Storage: `/sdcard/ROMs/ports/outrun2006/`
@@ -34,6 +34,17 @@ This port requires original game assets from the **Steam** PC release of *OutRun
    - If you stored files in MicroSD or `/sdcard/ROMs/...`, tap **All Files Access** (or **Choose Folder**) when prompted.
    - On very first launch, the app unpacks and verifies `OR2006C2C.EXE` against SHA-256 hashes and generates `OR2006C2C.cache` automatically.
    - Diagnostics are always written to `/sdcard/Android/data/org.outrun2.c2c/files/outrun2006.log`.
+
+---
+
+## Online & LAN Multiplayer
+
+Android builds include the full BSD socket stack, Wi-Fi `MulticastLock` management (`ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`), UPnP, lobby notices, and online chat:
+
+- **Show / Hide Sign-In UI:** Fresh Android installs default to `hide_online_text=0` so the **SIGN IN** button and online status line are visible in the menus. Existing `options.ini` files keep their saved value; toggle **Options > Enhancements > GAME > HIDE ONLINE TEXT** (or set `hide_online_text=0` in `options.ini`) to show or hide online menu text.
+- **Online Server (`clarissa.port0.org`):** Community Demonware replacement server is enabled by default via `online_server=clarissa.port0.org` in `options.ini`. Change the hostname to point at a self-hosted server, or set `online_server=off` to disable redirection.
+- **Extra Online Toggles:** **UPNP**, **ONLINE CHAT**, and **ONLINE NOTICES** can be toggled live in **Options > Enhancements > GAME** (persisted as `upnp`, `online_chat`, `server_notifications` in `options.ini`).
+- **LAN Play (UDP `41455..41457`):** Non-blocking BSD UDP sockets bind on ports `41455..41457` with `SO_BROADCAST`. The app acquires a non-reference-counted Wi-Fi `MulticastLock` while in the foreground and releases it automatically on pause/destroy.
 
 ---
 

@@ -368,7 +368,11 @@ std::uint32_t winsock_call(State& s,std::uint32_t index,const std::function<std:
         if(v.fd>=0)return true;
         if(!p.open_udp)return false;
         v.fd=p.open_udp(v.port,v.broadcast);
+#if defined(OR2_ANDROID)
+        std::fprintf(stderr,"[net] socket udp port %u broadcast %d -> fd %d\n",v.port,int(v.broadcast),v.fd);
+#else
         if(std::getenv("OR2_NET_TRACE"))std::fprintf(stderr,"[net] socket port %u broadcast %d -> fd %d\n",v.port,int(v.broadcast),v.fd);
+#endif
         return v.fd>=0;};
     std::uint32_t eax=0;pop=0;
     switch(index){
@@ -420,7 +424,11 @@ std::uint32_t winsock_call(State& s,std::uint32_t index,const std::function<std:
     case Connect:{pop=12;auto* v=socket_of(a(0));
         if(!v||!v->tcp||!p.connect){eax=0xffffffffu;s.last_error=10038u;break;}   // WSAENOTSOCK
         const int r=p.connect(v->fd,m.u32(a(1)+4),m.u16(a(1)+2));
+#if defined(OR2_ANDROID)
+        {const auto ad=m.u32(a(1)+4);std::fprintf(stderr,"[net] connect %u.%u.%u.%u:%u -> %d\n",ad&0xffu,(ad>>8)&0xffu,(ad>>16)&0xffu,ad>>24,swap16(m.u16(a(1)+2)),r);}
+#else
         if(std::getenv("OR2_NET_TRACE")){const auto ad=m.u32(a(1)+4);std::fprintf(stderr,"[net] connect %u.%u.%u.%u:%u -> %d\n",ad&0xffu,(ad>>8)&0xffu,(ad>>16)&0xffu,ad>>24,swap16(m.u16(a(1)+2)),r);}
+#endif
         eax=r==0?0u:0xffffffffu;if(r==1)s.last_error=WsaEWouldBlock;else if(r<0)s.last_error=10061u;   // WSAECONNREFUSED
         break;}
     case Send:case Recv:{pop=16;auto* v=socket_of(a(0));
@@ -450,7 +458,11 @@ std::uint32_t winsock_call(State& s,std::uint32_t index,const std::function<std:
         std::string name;for(std::uint32_t q=a(0);q&&name.size()<0x80;++q){const char ch=char(m.u8(q));if(!ch)break;name+=ch;}
         const std::string host=native_network_host_name(name);
         const auto list=p.resolve&&!host.empty()?p.resolve(host):std::vector<std::uint32_t>{};
+#if defined(OR2_ANDROID)
+        std::fprintf(stderr,"[net] gethostbyname %s (%s): %zu addresses\n",name.c_str(),host.c_str(),list.size());
+#else
         if(std::getenv("OR2_NET_TRACE"))std::fprintf(stderr,"[net] gethostbyname %s (%s): %zu addresses\n",name.c_str(),host.c_str(),list.size());
+#endif
         if(list.empty()){eax=0;s.last_error=11001u;break;}                       // WSAHOST_NOT_FOUND
         // hostent at HostentBase: +0 h_name, +4 h_aliases, +8 h_addrtype 2, +A h_length 4,
         // +C h_addr_list; the list +10 (4 + null), aliases +24 (null), addresses +28, name +40.

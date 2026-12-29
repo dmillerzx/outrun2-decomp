@@ -5,11 +5,13 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.View;
@@ -39,6 +41,7 @@ public class OutRunActivity extends SDLActivity {
 
     private static volatile OutRunActivity sInstance;
     private TouchOverlay mTouchOverlay;
+    private WifiManager.MulticastLock mMulticastLock;
 
     /** Pushes the onscreen-controls PadButton mask to native (see android/source/main.cpp). */
     public static native void nativeSetTouch(long mask);
@@ -232,8 +235,38 @@ public class OutRunActivity extends SDLActivity {
         };
     }
 
+    private void acquireMulticastLock() {
+        try {
+            if (mMulticastLock == null) {
+                WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi != null) {
+                    mMulticastLock = wifi.createMulticastLock("outrun2-lan");
+                    mMulticastLock.setReferenceCounted(false);
+                }
+            }
+            if (mMulticastLock != null && !mMulticastLock.isHeld()) {
+                mMulticastLock.acquire();
+                Log.i("OutRun2006-Android", "Acquired Wi-Fi MulticastLock for LAN/UPnP discovery");
+            }
+        } catch (Exception e) {
+            Log.w("OutRun2006-Android", "Could not acquire Wi-Fi MulticastLock: " + e.getMessage());
+        }
+    }
+
+    private void releaseMulticastLock() {
+        try {
+            if (mMulticastLock != null && mMulticastLock.isHeld()) {
+                mMulticastLock.release();
+                Log.i("OutRun2006-Android", "Released Wi-Fi MulticastLock");
+            }
+        } catch (Exception e) {
+            Log.w("OutRun2006-Android", "Could not release Wi-Fi MulticastLock: " + e.getMessage());
+        }
+    }
+
     @Override
     protected void onPause() {
+        releaseMulticastLock();
         if (!SDLActivity.mBrokenLibraries) {
             nativeOnActivityPaused(true);
         }
@@ -243,6 +276,7 @@ public class OutRunActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        acquireMulticastLock();
         if (!SDLActivity.mBrokenLibraries) {
             nativeOnActivityPaused(false);
         }
@@ -257,6 +291,8 @@ public class OutRunActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        releaseMulticastLock();
+        mMulticastLock = null;
         if (mTouchOverlay != null) {
             mTouchOverlay.detach();
             mTouchOverlay = null;

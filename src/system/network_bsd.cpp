@@ -28,6 +28,8 @@
 #if defined(OR2_NET_BSD)
 #include <arpa/inet.h>
 #include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -172,12 +174,20 @@ PcNetworkPlatform pc_network_bsd_platform(){
     PcNetworkPlatform p;
     p.open_udp=[](std::uint16_t port,bool broadcast)->int{
         const int fd=socket(AF_INET,SOCK_DGRAM,0);
-        if(fd<0)return -1;
+        if(fd<0){
+#if defined(OR2_ANDROID)
+            std::fprintf(stderr,"[net] open_udp(%u) socket() failed: errno=%d (%s)\n",port,errno,std::strerror(errno));
+#endif
+            return -1;}
         const int one=1;
         (void)setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof one);
         if(broadcast)(void)setsockopt(fd,SOL_SOCKET,SO_BROADCAST,&one,sizeof one);
         sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(port);a.sin_addr.s_addr=htonl(INADDR_ANY);
-        if(bind(fd,reinterpret_cast<sockaddr*>(&a),sizeof a)<0){close(fd);return -1;}
+        if(bind(fd,reinterpret_cast<sockaddr*>(&a),sizeof a)<0){
+#if defined(OR2_ANDROID)
+            std::fprintf(stderr,"[net] open_udp(%u) bind() failed: errno=%d (%s)\n",port,errno,std::strerror(errno));
+#endif
+            close(fd);return -1;}
         const int flags=fcntl(fd,F_GETFL,0);
         (void)fcntl(fd,F_SETFL,(flags<0?0:flags)|O_NONBLOCK);
         return fd;};
@@ -185,6 +195,9 @@ PcNetworkPlatform pc_network_bsd_platform(){
     p.send_to=[](int fd,const std::uint8_t* data,std::uint32_t size,std::uint32_t address,std::uint16_t port)->int{
         sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=port;a.sin_addr.s_addr=address;
         const auto n=sendto(fd,data,size,0,reinterpret_cast<sockaddr*>(&a),sizeof a);
+#if defined(OR2_ANDROID)
+        if(n<0){static unsigned errs=0;if(errs<8u){++errs;std::fprintf(stderr,"[net] sendto(%u.%u.%u.%u:%u, %uB) failed: errno=%d (%s)\n",address&0xffu,(address>>8)&0xffu,(address>>16)&0xffu,address>>24,ntohs(port),size,errno,std::strerror(errno));}}
+#endif
         return n<0?-1:int(n);};
     p.receive_from=[](int fd,std::uint8_t* data,std::uint32_t size,std::uint32_t& address,std::uint16_t& port)->int{
         sockaddr_in a{};socklen_t len=sizeof a;
