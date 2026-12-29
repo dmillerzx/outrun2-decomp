@@ -83,9 +83,10 @@ VulkanD3D9Device::VulkanD3D9Device(Context& context,unsigned w,unsigned h,bool f
     {
         VkPhysicalDeviceProperties gpu_props{};
         vkGetPhysicalDeviceProperties(context_.physical(),&gpu_props);
-        if(gpu_props.vendorID==0x13B5u&&!OR2_ENV_ON("OR2_MALI_WARMUP")){
+        const bool conservative_gpu=gpu_props.vendorID==0x13B5u||gpu_props.vendorID==0x1010u||gpu_props.vendorID==0x144Du;
+        if(conservative_gpu&&!OR2_ENV_ON("OR2_MALI_WARMUP")&&!OR2_ENV_ON("OR2_MOBILE_WARMUP")){
             catalogue_budgeted=true;
-            std::fprintf(stdout,"[vk-d3d9] Mali GPU: deferring draw-catalogue warmup to on-demand pipelines (uscaled=%d)\n",int(uscaled_supported_));
+            std::fprintf(stdout,"[vk-d3d9] Non-Adreno mobile GPU (vendor=0x%04x): deferring draw-catalogue warmup to on-demand pipelines (uscaled=%d)\n",gpu_props.vendorID,int(uscaled_supported_));
         }
     }
 #endif

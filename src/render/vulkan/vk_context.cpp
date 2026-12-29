@@ -86,6 +86,18 @@ static void* g_android_window = nullptr;
 static bool is_arm_mali(const VkPhysicalDeviceProperties& props) {
     return props.vendorID == 0x13B5u;
 }
+static bool is_conservative_mobile_gpu(const VkPhysicalDeviceProperties& props) {
+    // ARM Mali (0x13B5), Imagination PowerVR (0x1010), Samsung Xclipse (0x144D)
+    return props.vendorID == 0x13B5u || props.vendorID == 0x1010u || props.vendorID == 0x144Du;
+}
+static const char* conservative_mobile_gpu_name(const VkPhysicalDeviceProperties& props) {
+    switch (props.vendorID) {
+    case 0x13B5u: return "ARM Mali";
+    case 0x1010u: return "Imagination PowerVR";
+    case 0x144Du: return "Samsung Xclipse";
+    default: return "Non-Adreno mobile";
+    }
+}
 static std::mutex& mali_cache_mutex() {
     static std::mutex m;
     return m;
@@ -93,7 +105,17 @@ static std::mutex& mali_cache_mutex() {
 static bool g_android_first_acquire_logged = false;
 static bool g_android_first_present_logged = false;
 #endif
-constexpr unsigned QueryCapacity=32768, SetsPerPool=1024;
+constexpr unsigned DesktopQueryCapacity=32768, SetsPerPool=1024;
+static bool frame_queries_env_enabled(){
+    return OR2_ENV_ON("OR2_VK_FRAME_QUERIES");
+}
+static unsigned occlusion_query_capacity(){
+#if defined(__ANDROID__) || defined(ANDROID)
+    return frame_queries_env_enabled()?4096u:1024u;
+#else
+    return DesktopQueryCapacity;
+#endif
+}
 PipelineState arcade_glow_pipeline(VkFormat format){
     PipelineState p{};
     p.layout=1;p.format=format;
@@ -218,7 +240,20 @@ struct MemoryArena {
     struct Block { VkDeviceMemory memory{};VkDeviceSize size{};void* mapped{};std::map<VkDeviceSize,VkDeviceSize> free; };
     VkDevice device{};std::mutex m;std::condition_variable wake;bool dead{},want{};std::thread grower;
     std::map<std::pair<unsigned,bool>,std::vector<std::unique_ptr<Block>>> pools;   // (memory type, host buffers)
-    static VkDeviceSize block_size(bool host){return host?16ull<<20:64ull<<20;}
+    static VkDeviceSize block_size(bool host){
+#if defined(__ANDROID__) || defined(ANDROID)
+        return host?(16ull<<20):(32ull<<20);
+#else
+        return host?16ull<<20:64ull<<20;
+#endif
+    }
+    static VkDeviceSize grow_threshold(bool host){
+#if defined(__ANDROID__) || defined(ANDROID)
+        return block_size(host)/2;
+#else
+        return block_size(host);
+#endif
+    }
     static bool take(Block& b,VkDeviceSize size,VkDeviceSize align,ArenaSlot& s,void** mapped){
         for(auto it=b.free.begin();it!=b.free.end();++it){
             const VkDeviceSize start=it->first,len=it->second,at=(start+align-1)/align*align;
@@ -241,9 +276,13 @@ struct MemoryArena {
         bool done=false;
         for(auto& b:blocks)if(take(*b,size,align,s,mapped)){memory=b->memory;done=true;break;}
         if(!done){
-            // The pool's first use (at boot): the blocks the game's peak needs, measured (2 image, 4 host blocks in
-            // a race without pack, R106), made now and kept. Later the grower keeps a block ahead.
+            // The pool's first use (at boot): desktop pre-allocates 2x64 MiB image + 4x16 MiB host (192 MiB);
+            // Android starts at 1x32 MiB image + 2x16 MiB host (64 MiB) to reduce LMK/OOM pressure on 4 GB devices.
+#if defined(__ANDROID__) || defined(ANDROID)
+            const unsigned count=blocks.empty()?(host?2u:1u):1u;
+#else
             const unsigned count=blocks.empty()?(host?4u:2u):1u;
+#endif
             g.unlock();std::vector<std::unique_ptr<Block>> made;
             for(unsigned k=0;k<count;++k)if(auto b=make_block(type,host,"in place"))made.push_back(std::move(b));
             g.lock();if(dead||made.empty())return false;
@@ -251,9 +290,9 @@ struct MemoryArena {
             for(auto& b:blocks)if(take(*b,size,align,s,mapped)){memory=b->memory;done=true;break;}
             if(!done)return false;
         }
-        // Less than a block free in the pool: the grower thread makes the next one (a kernel call), so a frame's
-        // allocation does not (a texture pack's large textures fill blocks in a few frames).
-        if(left(blocks)<block_size(host)){want=true;wake.notify_one();}
+        // Less than the lookahead threshold free in the pool: the grower thread makes the next one (a kernel call),
+        // so a frame's allocation does not (a texture pack's large textures fill blocks in a few frames).
+        if(left(blocks)<grow_threshold(host)){want=true;wake.notify_one();}
         return true;
     }
     std::unique_ptr<Block> make_block(unsigned type,bool host,const char* who){
@@ -274,7 +313,7 @@ struct MemoryArena {
             if(dead)return;
             want=false;
             std::vector<std::pair<unsigned,bool>> short_of;
-            for(const auto& [key,blocks]:pools)if(left(blocks)<block_size(key.second))short_of.push_back(key);
+            for(const auto& [key,blocks]:pools)if(left(blocks)<grow_threshold(key.second))short_of.push_back(key);
             for(const auto& key:short_of){
                 g.unlock();auto b=make_block(key.first,key.second,"by the grower");g.lock();
                 if(dead){if(b){if(b->mapped)vkUnmapMemory(device,b->memory);vkFreeMemory(device,b->memory,nullptr);}return;}
@@ -524,10 +563,11 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         g_android_first_acquire_logged=false;
         g_android_first_present_logged=false;
         const bool mali_gpu=is_arm_mali(properties_);
-        std::fprintf(stdout,"[vk-init] GPU=%s vendor=0x%04x device=0x%04x driver=0x%x api=%u.%u.%u mali=%d samples=0x%x depth=%d\n",
+        const bool conservative_gpu=is_conservative_mobile_gpu(properties_);
+        std::fprintf(stdout,"[vk-init] GPU=%s vendor=0x%04x device=0x%04x driver=0x%x api=%u.%u.%u mali=%d conservative=%d samples=0x%x depth=%d\n",
             properties_.deviceName,properties_.vendorID,properties_.deviceID,properties_.driverVersion,
             VK_API_VERSION_MAJOR(properties_.apiVersion),VK_API_VERSION_MINOR(properties_.apiVersion),
-            VK_API_VERSION_PATCH(properties_.apiVersion),int(mali_gpu),unsigned(sample_counts_),int(depth_format_));
+            VK_API_VERSION_PATCH(properties_.apiVersion),int(mali_gpu),int(conservative_gpu),unsigned(sample_counts_),int(depth_format_));
 #endif
         const float priority=1;VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queue.queueFamilyIndex=family_;queue.queueCount=1;queue.pQueuePriorities=&priority;
@@ -684,10 +724,10 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         load_pipeline_cache();
         const auto warm_begin=std::chrono::steady_clock::now();launch_warm_=true;
 #if defined(__ANDROID__) || defined(ANDROID)
-        const bool skip_bundled_warmup=mali_gpu&&!OR2_ENV_ON("OR2_MALI_WARMUP");
+        const bool skip_bundled_warmup=conservative_gpu&&!OR2_ENV_ON("OR2_MALI_WARMUP")&&!OR2_ENV_ON("OR2_MOBILE_WARMUP");
         if(skip_bundled_warmup){
-            std::fprintf(stdout,"[vk-cache] ARM Mali GPU detected (vendor=0x13b5): single-threaded on-demand pipelines, skipping bundled %zu-state cold warmup (cached=%zu)\n",
-                shaders::prepared_pipeline_states.size(),cached_states_.size());
+            std::fprintf(stdout,"[vk-cache] %s GPU detected (vendor=0x%04x): single-threaded on-demand pipelines, skipping bundled %zu-state cold warmup (cached=%zu)\n",
+                conservative_mobile_gpu_name(properties_),properties_.vendorID,shaders::prepared_pipeline_states.size(),cached_states_.size());
         }
 #else
         constexpr bool skip_bundled_warmup=false;
@@ -723,9 +763,13 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         cache_dirty_=pipelines_.size()!=loaded_pipeline_count;
         vkGetPhysicalDeviceQueueFamilyProperties(physical_,&count,nullptr);std::vector<VkQueueFamilyProperties> families(count);
         vkGetPhysicalDeviceQueueFamilyProperties(physical_,&count,families.data());
+        const bool prealloc_occlusion=frame_queries_env_enabled();
         for(auto& f:frames_){
-            VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};q.queryType=VK_QUERY_TYPE_OCCLUSION;q.queryCount=QueryCapacity;
-            require(vkCreateQueryPool(device_,&q,nullptr,&f.occlusion),"Create occlusion pool");
+            VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            if(prealloc_occlusion){
+                q.queryType=VK_QUERY_TYPE_OCCLUSION;q.queryCount=occlusion_query_capacity();
+                require(vkCreateQueryPool(device_,&q,nullptr,&f.occlusion),"Create occlusion pool");
+            }
             if(families[family_].timestampValidBits){q.queryType=VK_QUERY_TYPE_TIMESTAMP;q.queryCount=2+EffectTimingCount*2;
                 require(vkCreateQueryPool(device_,&q,nullptr,&f.timestamps),"Create timestamps");}
         }
@@ -749,8 +793,8 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
         unsigned worker_count=0;
 #if defined(OR2_PS5_PAYLOAD)
         if(native_display)worker_count=2;
-#elif defined(OR2_ANDROID)
-        if(native_display&&!mali_gpu)worker_count=2;
+#elif defined(__ANDROID__) || defined(ANDROID)
+        if(native_display&&!conservative_gpu)worker_count=2;
 #endif
         if(const char* value=vulkan::env("VK_RECORD_WORKERS"))worker_count=unsigned(std::min(4ul,std::strtoul(value,nullptr,10)));
         if(const char* value=vulkan::env("VK_RECORD_BATCH"))recording_batch_size.store(unsigned(std::strtoul(value,nullptr,10)),std::memory_order_relaxed);
@@ -842,7 +886,7 @@ void Context::save_pipeline_cache(){
     if(!pipeline_cache_||!cache_dirty_||cache_path_.empty()||pipelines_.size()>MaxCachedStates)return;
     CacheWriter::Packet snapshot;snapshot.path=cache_path_;snapshot.device=device_;snapshot.cache=pipeline_cache_;
 #if defined(__ANDROID__) || defined(ANDROID)
-    if(is_arm_mali(properties_))snapshot.cache_mutex=&mali_cache_mutex();
+    if(is_conservative_mobile_gpu(properties_))snapshot.cache_mutex=&mali_cache_mutex();
 #endif
     snapshot.keys.reserve(pipelines_.size());for(const auto& entry:pipelines_)snapshot.keys.push_back(entry.first);
     auto& h=snapshot.header;std::memcpy(h.magic,"OR2VKPC2",8);h.version=2;h.key_size=sizeof(PipelineState);
@@ -874,7 +918,9 @@ Texture Context::image(unsigned w,unsigned h,unsigned levels,unsigned layers,VkF
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};info.imageType=VK_IMAGE_TYPE_2D;info.format=format;info.extent={w,h,1};
     info.mipLevels=levels;info.arrayLayers=layers;info.samples=t->samples;info.tiling=VK_IMAGE_TILING_OPTIMAL;
     const bool blocks=format>=VK_FORMAT_BC1_RGB_UNORM_BLOCK&&format<=VK_FORMAT_BC7_SRGB_BLOCK;   // sampled only
-    info.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|(depth?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:blocks?VK_IMAGE_USAGE_SAMPLED_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+    // Depth/stencil targets are never copied/blitted/read back; omitting TRANSFER_* keeps AFBC/UBWC lossless depth compression active.
+    info.usage=depth?VkImageUsageFlags(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
+        :(VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|(blocks?VK_IMAGE_USAGE_SAMPLED_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT));
     if(storage){if(depth||samples!=1)throw std::runtime_error("FSR storage image must be single-sampled colour");info.usage|=VK_IMAGE_USAGE_STORAGE_BIT;t->storage=true;}
     if(layers==6)info.flags=VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     require(vkCreateImage(device_,&info,nullptr,&t->image),"Create image");VkMemoryRequirements requirements{};vkGetImageMemoryRequirements(device_,t->image,&requirements);
@@ -930,7 +976,7 @@ void Context::start_recording(){
     const float zero[4]{};empty_uniform_=allocate(zero,sizeof zero);
     f.scene_timing=false;f.effect_timing=0;
     if(f.timestamps){vkCmdResetQueryPool(command_,f.timestamps,0,2+EffectTimingCount*2);vkCmdWriteTimestamp(command_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,f.timestamps,0);}
-    if(f.occlusion&&prev_queries){f.reset_queries=std::min(QueryCapacity,((prev_queries+255u)/256u)*256u);
+    if(f.occlusion&&prev_queries){f.reset_queries=std::min(occlusion_query_capacity(),((prev_queries+255u)/256u)*256u);
         vkCmdResetQueryPool(command_,f.occlusion,0,f.reset_queries);}
 }
 void Context::retire(Frame& f){
@@ -945,8 +991,8 @@ void Context::retire(Frame& f){
                 effect_gpu_ns_[effect]=std::uint64_t(double(times[1]-times[0])*properties_.limits.timestampPeriod);
         }
     }
-    std::vector<std::uint64_t> samples(f.queries);
-    if(f.queries){require(vkGetQueryPoolResults(device_,f.occlusion,0,f.queries,samples.size()*8,samples.data(),8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"Read occlusion samples");
+    std::vector<std::uint64_t> samples(f.occlusion?f.queries:0u);
+    if(f.occlusion&&f.queries){require(vkGetQueryPoolResults(device_,f.occlusion,0,f.queries,samples.size()*8,samples.data(),8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"Read occlusion samples");
         for(auto n:samples)samples_passed_+=n;}
     retired_epoch_=std::max(retired_epoch_,f.epoch);
     for(auto& [_,listener]:listeners_)listener(f.epoch,samples);
@@ -1463,8 +1509,8 @@ VkPipeline Context::pipeline(const PipelineState& requested,bool ahead){
      }}
     if(taken&&taken->made){const auto inserted=pipelines_.emplace(state,taken->made).first;last_pipeline_state_=&inserted->first;last_pipeline_=taken->made;cache_dirty_=true;return last_pipeline_;}
 #if defined(__ANDROID__) || defined(ANDROID)
-    const bool mali_serial=is_arm_mali(properties_)&&!vulkan::env("VK_PSO_WORKERS");
-    if(ahead&&(mali_serial||OR2_ENV_ON("OR2_VK_PSO_INLINE")))ahead=false;
+    const bool serial_mobile_pso=is_conservative_mobile_gpu(properties_)&&!vulkan::env("VK_PSO_WORKERS");
+    if(ahead&&(serial_mobile_pso||OR2_ENV_ON("OR2_VK_PSO_INLINE")))ahead=false;
 #else
     if(ahead&&OR2_ENV_ON("OR2_VK_PSO_INLINE"))ahead=false;
 #endif
@@ -1540,7 +1586,11 @@ VkPipeline Context::pipeline(const PipelineState& requested,bool ahead){
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};raster.lineWidth=1;
     raster.frontFace=VK_FRONT_FACE_CLOCKWISE;raster.cullMode=r[RS_CULLMODE]==CULL_NONE?VK_CULL_MODE_NONE:r[RS_CULLMODE]==CULL_CCW?VK_CULL_MODE_BACK_BIT:VK_CULL_MODE_FRONT_BIT;
     raster.polygonMode=r[RS_FILLMODE]==2?VK_POLYGON_MODE_LINE:r[RS_FILLMODE]==1?VK_POLYGON_MODE_POINT:VK_POLYGON_MODE_FILL;
+#if defined(__ANDROID__) || defined(ANDROID)
+    if(raster.polygonMode!=VK_POLYGON_MODE_FILL&&!features_.fillModeNonSolid)raster.polygonMode=VK_POLYGON_MODE_FILL;
+#else
     if(raster.polygonMode!=VK_POLYGON_MODE_FILL&&!features_.fillModeNonSolid)throw std::runtime_error("Vulkan device lacks non-solid rasterization");
+#endif
     raster.depthBiasEnable=VK_TRUE;
     VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};multisample.rasterizationSamples=VkSampleCountFlagBits(state.samples);
     // Port: transparency_supersampling (key slot render[254], vk_d3d9 transparency_mode): 1 = the
@@ -1612,7 +1662,7 @@ VkPipeline Context::pipeline(const PipelineState& requested,bool ahead){
     {
 #if defined(__ANDROID__) || defined(ANDROID)
         std::unique_lock<std::mutex> cache_lock;
-        if(is_arm_mali(properties_))cache_lock=std::unique_lock<std::mutex>(mali_cache_mutex());
+        if(is_conservative_mobile_gpu(properties_))cache_lock=std::unique_lock<std::mutex>(mali_cache_mutex());
 #endif
         require(vkCreateGraphicsPipelines(device_,pipeline_cache_,1,&info,nullptr,&result),"Create D3D Vulkan pipeline");
     }
@@ -1696,12 +1746,32 @@ void Context::end_effect_timing(unsigned effect){
 }
 void Context::begin_occlusion(){
     start();if(pass_live_&&pass_parallel_)target(active_,false);auto& f=frames_[frame_];
-    if(f.queries==QueryCapacity)throw std::runtime_error("Vulkan per-submission draw limit exceeded");
+    const unsigned query_capacity=occlusion_query_capacity();
+    if(!f.occlusion){
+        VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        q.queryType=VK_QUERY_TYPE_OCCLUSION;q.queryCount=query_capacity;
+        const VkResult res=vkCreateQueryPool(device_,&q,nullptr,&f.occlusion);
+        if(res!=VK_SUCCESS){
+#if defined(__ANDROID__) || defined(ANDROID)
+            f.occlusion=VK_NULL_HANDLE;
+            return;
+#else
+            require(res,"Create occlusion pool");
+#endif
+        }
+    }
+    if(f.queries>=query_capacity){
+#if defined(__ANDROID__) || defined(ANDROID)
+        return;
+#else
+        throw std::runtime_error("Vulkan per-submission draw limit exceeded");
+#endif
+    }
     if(!pass_live_||query_live_)throw std::runtime_error("Invalid Vulkan occlusion begin");
     // Reset only a block that will be used, outside the render pass, if not already reset in start_recording().
     constexpr unsigned ResetBatch=256;
     if(f.queries>=f.reset_queries){
-        const unsigned count=std::min(ResetBatch,QueryCapacity-f.queries);
+        const unsigned count=std::min(ResetBatch,query_capacity-f.queries);
         const auto current=active_;end_pass();
         vkCmdResetQueryPool(command_,f.occlusion,f.queries,count);target(current,false);
         f.reset_queries=f.queries+count;
@@ -1713,7 +1783,10 @@ void Context::begin_occlusion(){
 #endif
     query_live_=true;
 }
-unsigned Context::end_occlusion(){auto& f=frames_[frame_];vkCmdEndQuery(command_,f.occlusion,f.queries);query_live_=false;return f.queries++;}
+unsigned Context::end_occlusion(){
+    if(!query_live_)return ~0u;
+    auto& f=frames_[frame_];vkCmdEndQuery(command_,f.occlusion,f.queries);query_live_=false;return f.queries++;
+}
 void Context::submit(){
 #if defined(__ANDROID__) || defined(ANDROID)
     std::lock_guard<std::recursive_mutex> surface_lock(android_surface_mutex_);
