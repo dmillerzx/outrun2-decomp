@@ -63,7 +63,7 @@
 | **Sleep/Wake, Clean Quit & 60 Hz Frame Pacing** | `recreate_swapchain()` sleep/wake recovery prevents black screens after Android OLED sleep; `SDL_QUIT`/`SDL_APP_TERMINATING` + `Ps5Audio` pause prevent background audio/hangs on quit; 60 Hz FIFO frame pacing and `WindowInsetsController` sticky immersive mode |
 | **Zero-Touch, SAF & Read-Only Storage Fallback** | Auto-scans `<MicroSD>/ROMs/ports/outrun2006/`, `/sdcard/ROMs/ports/outrun2006/`, and `Android/data/org.outrun2.c2c/files/`, or lets you pick any folder via **Choose Folder**; falls back `options.ini` (`hd_pack`) and `SaveGame` to `Android/data/org.outrun2.c2c/files/` when the game root is read-only |
 | **On-Device Executable Verification** | Reads `OR2006C2C.EXE` on-device, verifies every range against SHA-256 hashes (`src/system/exe_image_ranges.inc`), and generates `OR2006C2C.cache` automatically on first launch |
-| **Handheld Controls, Touch & Haptics** | Xbox C2C force-feedback haptics, native `16:9` / `4:3` / ultra-wide auto-aspect detection, Xbox / Nintendo `PAD LAYOUT` toggle, procedural 3D Xbox ABXY badges, and moveable/resizable onscreen touch controls with Edit Layout mode & opacity slider (auto-hidden when a physical gamepad is connected) |
+| **Handheld Controls, Touch & Haptics** | Xbox C2C force-feedback haptics, native `16:9` / `4:3` / ultra-wide auto-aspect detection, Xbox / Nintendo `PAD LAYOUT` toggle, procedural 3D Xbox ABXY badges, **in-app Edit Controls** (`controls.ini` remapping, per-controller profiles, trigger threshold, stick swap/invert, backup/restore), and moveable/resizable onscreen touch controls with Edit Layout mode & opacity slider (auto-hidden when a physical gamepad is connected) |
 
 ---
 
@@ -110,8 +110,10 @@ Only the unmodified **Steam PC** release of *OutRun 2006: Coast 2 Coast* works. 
 | **RT (`ZR`) / `A`** | Accelerate / Confirm |
 | **LT (`ZL`) / `B`** | Brake / Drift / Back |
 | **LB (`L1`) / RB (`R1`)** | Shift Down / Shift Up (Manual) |
-| **Start (`+`) / Select (`-`)** | Pause / View Change (hold Select or press Back for Quit prompt) |
+| **Start (`+`) / Select (`-`)** | Pause / View Change (hold Select or press Back for the quick menu: **Edit Controls**, **Edit Layout**, Quit) |
 | **Touchscreen** | Moveable & resizable onscreen steering, pedals, sequential gear shift, and menu swipe/tap via **Edit Layout** (auto-hides when a physical gamepad is connected) |
+
+> **Tip:** Open **Edit Controls** from the quick menu to remap gamepad buttons or keyboard keys, tune stick deadzone and analog trigger threshold, swap/invert sticks, save per-controller profiles (`controls_<pad>.ini`), or back up/restore `controls.ini`.
 
 ---
 

@@ -87,11 +87,20 @@ static void open_persistent_log(const std::string& ext_dir) {
 }
 
 static std::string g_controls_path;
+static std::string g_active_pad_name;
+static std::mutex g_controls_mutex;
 static std::atomic<bool> g_controls_reload{false};
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_outrun2_c2c_OutRunActivity_nativeGetControlsPath(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lock(g_controls_mutex);
     return env->NewStringUTF(g_controls_path.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeGetActivePadName(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lock(g_controls_mutex);
+    return env->NewStringUTF(g_active_pad_name.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -605,8 +614,13 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         if (SDL_IsGameController(i)) {
             controller = SDL_GameControllerOpen(i);
             if (controller) {
-                LOGI("Connected GameController: %s", SDL_GameControllerName(controller));
-                outrun::platform::native_pc_input_set_pad_name(SDL_GameControllerName(controller));
+                const char* cname = SDL_GameControllerName(controller);
+                LOGI("Connected GameController: %s", cname ? cname : "(unknown)");
+                outrun::platform::native_pc_input_set_pad_name(cname);
+                {
+                    std::lock_guard<std::mutex> lock(g_controls_mutex);
+                    g_active_pad_name = cname ? cname : "";
+                }
                 s_active_controller = controller;
                 break;
             }
@@ -661,11 +675,20 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     static std::uint64_t last_held = 0;
     diag.read_pad = [&controller, &audio] {
         if (g_controls_reload.exchange(false, std::memory_order_acq_rel) && !g_controls_path.empty()) {
+            std::string pad_name;
+            {
+                std::lock_guard<std::mutex> lock(g_controls_mutex);
+                pad_name = g_active_pad_name;
+            }
             const bool loaded = g_controls.load_or_create(
                 g_controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
-                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
-            LOGI("Reloaded controls config %s (%s, deadzone=%d%%)", g_controls_path.c_str(),
-                 loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
+                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight,
+                pad_name.empty() ? nullptr : pad_name.c_str());
+            LOGI("Reloaded controls config %s (%s, deadzone=%d%% trig=%d%% swap=%d invX=%d invY=%d active=%s)",
+                 g_controls_path.c_str(), loaded ? "loaded" : "created defaults",
+                 g_controls.stick_deadzone_pct, g_controls.trigger_threshold_pct,
+                 int(g_controls.swap_sticks), int(g_controls.invert_left_x), int(g_controls.invert_left_y),
+                 g_controls.active_profile_path.c_str());
         }
         static std::uint64_t held_keys = 0;
         static std::uint64_t tap_keys = 0;
@@ -696,6 +719,10 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                         SDL_GameControllerClose(controller);
                         controller = nullptr;
                         s_active_controller = nullptr;
+                        {
+                            std::lock_guard<std::mutex> lock(g_controls_mutex);
+                            g_active_pad_name.clear();
+                        }
                     }
                 } else if (ev.type == SDL_KEYDOWN) {
                     const auto bit = map_scancode(ev.key.keysym.scancode);
@@ -736,8 +763,14 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 if (SDL_IsGameController(i)) {
                     controller = SDL_GameControllerOpen(i);
                     if (controller) {
-                        LOGI("Dynamically connected GameController: %s", SDL_GameControllerName(controller));
-                        outrun::platform::native_pc_input_set_pad_name(SDL_GameControllerName(controller));
+                        const char* cname = SDL_GameControllerName(controller);
+                        LOGI("Dynamically connected GameController: %s", cname ? cname : "(unknown)");
+                        outrun::platform::native_pc_input_set_pad_name(cname);
+                        {
+                            std::lock_guard<std::mutex> lock(g_controls_mutex);
+                            g_active_pad_name = cname ? cname : "";
+                        }
+                        g_controls_reload.store(true, std::memory_order_release);
                         s_active_controller = controller;
                         if (!s_active_haptic) {
                             SDL_Joystick* joy = SDL_GameControllerGetJoystick(s_active_controller);
@@ -769,10 +802,23 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 return int16_t(v < 0 ? -mag : mag);
             };
             const int16_t deadzone_raw = g_controls.deadzone_raw();
-            p.left.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX), deadzone_raw);
-            p.left.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY), deadzone_raw);
-            p.right.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), deadzone_raw);
-            p.right.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), deadzone_raw);
+            const int16_t lx = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX), deadzone_raw);
+            const int16_t ly = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY), deadzone_raw);
+            const int16_t rx = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), deadzone_raw);
+            const int16_t ry = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), deadzone_raw);
+            if (g_controls.swap_sticks) {
+                p.left.x = rx;
+                p.left.y = ry;
+                p.right.x = lx;
+                p.right.y = ly;
+            } else {
+                p.left.x = lx;
+                p.left.y = ly;
+                p.right.x = rx;
+                p.right.y = ry;
+            }
+            if (g_controls.invert_left_x) p.left.x = int16_t(-p.left.x);
+            if (g_controls.invert_left_y) p.left.y = int16_t(-p.left.y);
 
             const bool nintendo_pad = outrun::enhancements::pad_layout_nintendo();
             for (const auto& pb : g_controls.pad_buttons) {
@@ -795,11 +841,12 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 if (hat & SDL_HAT_RIGHT) held |= rt::PadRight;
             }
 
-            // Analog triggers with full pedal check fix (FixFullPedalChecks: 100% saturation)
+            // Analog triggers with configurable threshold (default 25%)
+            const int16_t trig_thresh = g_controls.trigger_threshold_raw();
             int16_t trig_l = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
             int16_t trig_r = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-            if (trig_l > 8000) held |= rt::PadZL;
-            if (trig_r > 8000) held |= rt::PadZR;
+            if (trig_l > trig_thresh) held |= rt::PadZL;
+            if (trig_r > trig_thresh) held |= rt::PadZR;
         }
 
         const std::uint64_t key_bits = held_keys | tap_keys;
@@ -934,16 +981,28 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 root_writable = true;
             }
         }
+        auto load_startup_controls = [&](const std::string& path) {
+            std::string pad_name;
+            {
+                std::lock_guard<std::mutex> lock(g_controls_mutex);
+                g_controls_path = path;
+                pad_name = g_active_pad_name;
+            }
+            const bool loaded = g_controls.load_or_create(
+                path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
+                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight,
+                pad_name.empty() ? nullptr : pad_name.c_str());
+            LOGI("Controls config %s (%s, deadzone=%d%% trig=%d%% swap=%d invX=%d invY=%d active=%s)",
+                 path.c_str(), loaded ? "loaded" : "created defaults",
+                 g_controls.stick_deadzone_pct, g_controls.trigger_threshold_pct,
+                 int(g_controls.swap_sticks), int(g_controls.invert_left_x), int(g_controls.invert_left_y),
+                 g_controls.active_profile_path.c_str());
+        };
         if (root_writable || ext_dir.empty()) {
             outrun::enhancements::texture_packs_set_launch_folder(retail_root);
             diag.save_directory = retail_root + "/SaveGame";
             diag.options_path = retail_root + "/options.ini";
-            g_controls_path = retail_root + "/controls.ini";
-            const bool loaded = g_controls.load_or_create(
-                g_controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
-                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
-            LOGI("Controls config %s (%s, deadzone=%d%%)", g_controls_path.c_str(),
-                 loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
+            load_startup_controls(retail_root + "/controls.ini");
         } else {
             bool has_ext_packs = false;
             if (DIR* pdir = opendir((ext_dir + "/packs").c_str())) {
@@ -960,12 +1019,7 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             outrun::enhancements::texture_packs_set_launch_folder(has_root_packs ? retail_root : ext_dir);
             diag.save_directory = ext_dir + "/SaveGame";
             diag.options_path = ext_dir + "/options.ini";
-            g_controls_path = ext_dir + "/controls.ini";
-            const bool loaded = g_controls.load_or_create(
-                g_controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
-                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
-            LOGI("Controls config %s (%s, deadzone=%d%%)", g_controls_path.c_str(),
-                 loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
+            load_startup_controls(ext_dir + "/controls.ini");
             if (!android_file_exists(diag.options_path) && android_file_exists(retail_root + "/options.ini")) {
                 if (std::FILE* src = std::fopen((retail_root + "/options.ini").c_str(), "rb")) {
                     if (std::FILE* dst = std::fopen(diag.options_path.c_str(), "wb")) {

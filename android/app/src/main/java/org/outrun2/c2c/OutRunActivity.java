@@ -51,6 +51,7 @@ public class OutRunActivity extends SDLActivity {
     public static native void nativeOnSurfaceDestroyed();
     public static native void nativeOnSurfaceReady();
     public static native String nativeGetControlsPath();
+    public static native String nativeGetActivePadName();
     public static native void nativeReloadControls();
 
     /** Streams a chunk of an in-app HD pack HTTP GET response back to native pack_http.cpp. */
@@ -658,12 +659,23 @@ public class OutRunActivity extends SDLActivity {
                     showInfoDialog("Edit Controls", "Game folder is not loaded yet. Launch into the menu first.");
                     return;
                 }
-                final File file = new File(path);
+                final File baseFile = new File(path);
+                final String padName = nativeGetActivePadName();
+                final String padSlug = sanitizeProfileSlug(padName);
+                final File padProfileFile = (baseFile.getParentFile() != null && !padSlug.isEmpty())
+                        ? new File(baseFile.getParentFile(), "controls_" + padSlug + ".ini")
+                        : null;
+                final File file = (padProfileFile != null && padProfileFile.exists()) ? padProfileFile : baseFile;
+                final File backupFile = new File(baseFile.getAbsolutePath() + ".bak");
                 final java.util.LinkedHashMap<String, String> kb = new java.util.LinkedHashMap<>();
                 final java.util.LinkedHashMap<String, String> pad = new java.util.LinkedHashMap<>();
                 final String[] keys = {"up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "start", "select"};
                 final String[] labels = {"Up", "Down", "Left", "Right", "A / Confirm", "B / Back", "X", "Y", "L (Shift Down)", "R (Shift Up)", "Start / Pause", "Select / View"};
                 final int[] deadzone = {10};
+                final int[] trigThreshold = {25};
+                final boolean[] swapSticks = {false};
+                final boolean[] invertX = {false};
+                final boolean[] invertY = {false};
 
                 kb.put("up", "Up, W"); kb.put("down", "Down"); kb.put("left", "Left"); kb.put("right", "Right");
                 kb.put("a", "Z, C"); kb.put("b", "X, V"); kb.put("x", "A"); kb.put("y", "S");
@@ -692,6 +704,14 @@ public class OutRunActivity extends SDLActivity {
                             } else if ("controller".equals(section)) {
                                 if ("stick_deadzone_pct".equals(k)) {
                                     try { deadzone[0] = Math.max(0, Math.min(40, Integer.parseInt(v))); } catch (NumberFormatException ignored) {}
+                                } else if ("trigger_threshold_pct".equals(k)) {
+                                    try { trigThreshold[0] = Math.max(5, Math.min(90, Integer.parseInt(v))); } catch (NumberFormatException ignored) {}
+                                } else if ("swap_sticks".equals(k)) {
+                                    swapSticks[0] = "1".equals(v) || "true".equalsIgnoreCase(v) || "yes".equalsIgnoreCase(v) || "on".equalsIgnoreCase(v);
+                                } else if ("invert_left_x".equals(k)) {
+                                    invertX[0] = "1".equals(v) || "true".equalsIgnoreCase(v) || "yes".equalsIgnoreCase(v) || "on".equalsIgnoreCase(v);
+                                } else if ("invert_left_y".equals(k)) {
+                                    invertY[0] = "1".equals(v) || "true".equalsIgnoreCase(v) || "yes".equalsIgnoreCase(v) || "on".equalsIgnoreCase(v);
                                 } else if (pad.containsKey(k) && !v.isEmpty()) {
                                     pad.put(k, v);
                                 }
@@ -700,18 +720,36 @@ public class OutRunActivity extends SDLActivity {
                     } catch (Exception ignored) {}
                 }
 
-                String[] items = new String[keys.length + 1];
+                final int extraRows = 7;
+                String[] items = new String[keys.length + extraRows];
                 for (int i = 0; i < keys.length; ++i) {
                     items[i] = labels[i] + "  [Pad: " + pad.get(keys[i]) + " | Key: " + kb.get(keys[i]) + "]";
                 }
-                items[keys.length] = "Stick Deadzone: " + deadzone[0] + "%";
+                int r = keys.length;
+                items[r++] = "Stick Deadzone: " + deadzone[0] + "%";
+                items[r++] = "Trigger Threshold (LT/RT): " + trigThreshold[0] + "%";
+                items[r++] = "Swap Left/Right Sticks: " + (swapSticks[0] ? "On" : "Off");
+                items[r++] = "Invert Left Stick X: " + (invertX[0] ? "On" : "Off");
+                items[r++] = "Invert Left Stick Y: " + (invertY[0] ? "On" : "Off");
+                items[r++] = (padProfileFile != null)
+                        ? ("Save Profile for Pad (" + padName + ")")
+                        : "Save Profile for Pad (No Pad Connected)";
+                items[r] = backupFile.exists() ? "Restore Backup (controls.ini.bak)" : "Backup controls.ini";
 
+                final String dlgTitle = "Edit Controls (" + file.getName() + ")";
                 new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle("Edit Controls (controls.ini)")
+                        .setTitle(dlgTitle)
                         .setItems(items, new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, final int which) {
-                                if (which == keys.length) {
+                                final int idxDz = keys.length;
+                                final int idxTrig = keys.length + 1;
+                                final int idxSwap = keys.length + 2;
+                                final int idxInvX = keys.length + 3;
+                                final int idxInvY = keys.length + 4;
+                                final int idxProfile = keys.length + 5;
+                                final int idxBackup = keys.length + 6;
+                                if (which == idxDz) {
                                     final String[] dzChoices = {"0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%"};
                                     new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                                             .setTitle("Stick Deadzone")
@@ -719,13 +757,74 @@ public class OutRunActivity extends SDLActivity {
                                                 @Override
                                                 public void onClick(DialogInterface d2, int idx) {
                                                     deadzone[0] = idx * 5;
-                                                    saveControlsIni(file, keys, kb, pad, deadzone[0]);
+                                                    saveControlsIni(file, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
                                                     nativeReloadControls();
                                                     openControlsDialog();
                                                 }
                                             })
                                             .setNegativeButton("Cancel", null)
                                             .show();
+                                    return;
+                                }
+                                if (which == idxTrig) {
+                                    final int[] trigVals = {10, 15, 25, 35, 50, 65, 80};
+                                    final String[] trigLabels = {"10%", "15%", "25% (Default)", "35%", "50%", "65%", "80%"};
+                                    new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                            .setTitle("Trigger Threshold (LT/RT)")
+                                            .setItems(trigLabels, new DialogInterface.OnClickListener() {
+                                                @Override
+                                                public void onClick(DialogInterface d2, int idx) {
+                                                    trigThreshold[0] = trigVals[idx];
+                                                    saveControlsIni(file, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
+                                                    nativeReloadControls();
+                                                    openControlsDialog();
+                                                }
+                                            })
+                                            .setNegativeButton("Cancel", null)
+                                            .show();
+                                    return;
+                                }
+                                if (which == idxSwap) {
+                                    swapSticks[0] = !swapSticks[0];
+                                    saveControlsIni(file, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
+                                    nativeReloadControls();
+                                    openControlsDialog();
+                                    return;
+                                }
+                                if (which == idxInvX) {
+                                    invertX[0] = !invertX[0];
+                                    saveControlsIni(file, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
+                                    nativeReloadControls();
+                                    openControlsDialog();
+                                    return;
+                                }
+                                if (which == idxInvY) {
+                                    invertY[0] = !invertY[0];
+                                    saveControlsIni(file, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
+                                    nativeReloadControls();
+                                    openControlsDialog();
+                                    return;
+                                }
+                                if (which == idxProfile) {
+                                    if (padProfileFile == null) {
+                                        showInfoDialog("No Controller Connected", "Connect a gamepad first to save a per-controller profile.");
+                                        return;
+                                    }
+                                    saveControlsIni(padProfileFile, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
+                                    nativeReloadControls();
+                                    showInfoDialog("Profile Saved", "Saved per-controller profile:\n" + padProfileFile.getName());
+                                    return;
+                                }
+                                if (which == idxBackup) {
+                                    if (backupFile.exists()) {
+                                        if (copyFileSimple(backupFile, file)) {
+                                            nativeReloadControls();
+                                            showInfoDialog("Backup Restored", "Restored " + backupFile.getName() + " to " + file.getName() + ".");
+                                        }
+                                    } else {
+                                        saveControlsIni(backupFile, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
+                                        showInfoDialog("Backup Saved", "Saved backup:\n" + backupFile.getName());
+                                    }
                                     return;
                                 }
                                 final String actionKey = keys[which];
@@ -746,7 +845,7 @@ public class OutRunActivity extends SDLActivity {
                                         String padBtn = androidKeyCodeToSdlButton(keyCode);
                                         if (padBtn != null) {
                                             pad.put(actionKey, padBtn);
-                                            saveControlsIni(file, keys, kb, pad, deadzone[0]);
+                                            saveControlsIni(file, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
                                             nativeReloadControls();
                                             capture.dismiss();
                                             openControlsDialog();
@@ -755,7 +854,7 @@ public class OutRunActivity extends SDLActivity {
                                         String sdlKey = androidKeyCodeToSdlKey(keyCode);
                                         if (sdlKey != null) {
                                             kb.put(actionKey, sdlKey);
-                                            saveControlsIni(file, keys, kb, pad, deadzone[0]);
+                                            saveControlsIni(file, keys, kb, pad, deadzone[0], trigThreshold[0], swapSticks[0], invertX[0], invertY[0]);
                                             nativeReloadControls();
                                             capture.dismiss();
                                             openControlsDialog();
@@ -770,9 +869,12 @@ public class OutRunActivity extends SDLActivity {
                         .setNeutralButton("Reset Defaults", new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
-                                if (file.exists()) file.delete();
+                                if (file.exists()) {
+                                    copyFileSimple(file, backupFile);
+                                    file.delete();
+                                }
                                 nativeReloadControls();
-                                showInfoDialog("Controls Reset", "Restored default keyboard and controller bindings.");
+                                showInfoDialog("Controls Reset", "Backed up previous config to controls.ini.bak and restored defaults.");
                             }
                         })
                         .setNegativeButton("Close", null)
@@ -781,17 +883,55 @@ public class OutRunActivity extends SDLActivity {
         });
     }
 
-    private void saveControlsIni(File file, String[] keys, java.util.Map<String, String> kb, java.util.Map<String, String> pad, int deadzonePct) {
+    private static String sanitizeProfileSlug(String name) {
+        if (name == null || name.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        boolean lastUs = false;
+        for (int i = 0; i < name.length() && sb.length() < 48; ++i) {
+            char c = name.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+                sb.append(Character.toLowerCase(c));
+                lastUs = false;
+            } else if (sb.length() > 0 && !lastUs) {
+                sb.append('_');
+                lastUs = true;
+            }
+        }
+        while (sb.length() > 0 && sb.charAt(sb.length() - 1) == '_') {
+            sb.setLength(sb.length() - 1);
+        }
+        return sb.toString();
+    }
+
+    private boolean copyFileSimple(File src, File dst) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dst, false)) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return true;
+        } catch (Exception e) {
+            showInfoDialog("File Error", e.getMessage());
+            return false;
+        }
+    }
+
+    private void saveControlsIni(File file, String[] keys, java.util.Map<String, String> kb, java.util.Map<String, String> pad,
+                                 int deadzonePct, int trigThresholdPct, boolean swapSticks, boolean invertX, boolean invertY) {
         StringBuilder sb = new StringBuilder();
         sb.append("# OutRun 2006 Android keyboard and controller bindings\n\n[keyboard]\n");
         for (String k : keys) sb.append(k).append(" = ").append(kb.get(k)).append('\n');
         sb.append("\n[controller]\n");
         for (String k : keys) sb.append(k).append(" = ").append(pad.get(k)).append('\n');
         sb.append("stick_deadzone_pct = ").append(deadzonePct).append('\n');
+        sb.append("trigger_threshold_pct = ").append(trigThresholdPct).append('\n');
+        sb.append("swap_sticks = ").append(swapSticks ? "1" : "0").append('\n');
+        sb.append("invert_left_x = ").append(invertX ? "1" : "0").append('\n');
+        sb.append("invert_left_y = ").append(invertY ? "1" : "0").append('\n');
         try (FileOutputStream fos = new FileOutputStream(file, false)) {
             fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
-            showInfoDialog("Save Failed", "Could not write controls.ini: " + e.getMessage());
+            showInfoDialog("Save Failed", "Could not write " + file.getName() + ": " + e.getMessage());
         }
     }
 

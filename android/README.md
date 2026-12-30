@@ -48,6 +48,14 @@ Android builds include the full BSD socket stack, Wi-Fi `MulticastLock` manageme
 
 ---
 
+## HD Texture Packs & Custom Controls
+
+- **In-App HD Texture Packs:** Open **OPTIONS > INTERFACE > HD PACK** to browse and download compatible packs (`HD GUI by envido32`, `Sprite Fixes`) directly into `<game_root>/packs/` (auto-generates `hd_packs.txt` on first open). When `<game_root>` is read-only, downloads stored under `Android/data/org.outrun2.c2c/files/packs/` are preferred automatically.
+- **Edit Controls & Per-Controller Profiles:** Hold **Select**, press **Back**, or tap the power icon and choose **Edit Controls** to remap all 12 keyboard/controller bindings, adjust **Stick Deadzone** (`0-40%`) and **Trigger Threshold** (`10-80%`), toggle **Swap Sticks** / **Invert Left X/Y**, save per-controller profiles (`controls_<controller>.ini`), or back up / restore `controls.ini.bak`. All changes hot-reload immediately without restarting.
+- **Moveable Touch Controls:** Whenever the touch overlay is visible, tap **Edit Layout** to drag, resize (`50-200%`), adjust opacity, or reset individual touch buttons.
+
+---
+
 ## Default Controls (Retroid Pocket 5 / Xbox Mode)
 
 | Action | Physical Button / Axis |

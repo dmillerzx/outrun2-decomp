@@ -28,6 +28,11 @@ struct ControlsConfig {
     std::vector<KeyBind> keys;
     std::vector<PadBind> pad_buttons;
     int stick_deadzone_pct{10};
+    int trigger_threshold_pct{25};
+    bool swap_sticks{false};
+    bool invert_left_x{false};
+    bool invert_left_y{false};
+    std::string active_profile_path;
 
     static std::string trim(const std::string& s) {
         const auto a = s.find_first_not_of(" \t\r\n");
@@ -40,6 +45,33 @@ struct ControlsConfig {
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
         return s;
+    }
+
+    static std::string sanitize_profile_slug(const std::string& name) {
+        std::string slug;
+        bool last_us = false;
+        for (char c : name) {
+            const unsigned char uc = static_cast<unsigned char>(c);
+            if (std::isalnum(uc)) {
+                slug.push_back(static_cast<char>(std::tolower(uc)));
+                last_us = false;
+            } else if (!slug.empty() && !last_us) {
+                slug.push_back('_');
+                last_us = true;
+            }
+            if (slug.size() >= 48) break;
+        }
+        while (!slug.empty() && slug.back() == '_') slug.pop_back();
+        return slug;
+    }
+
+    static std::string profile_path_for_pad(const std::string& base_path, const char* pad_name) {
+        if (!pad_name || !*pad_name) return base_path;
+        const std::string slug = sanitize_profile_slug(pad_name);
+        if (slug.empty()) return base_path;
+        const auto slash = base_path.find_last_of("/\\");
+        const std::string dir = (slash == std::string::npos) ? std::string(".") : base_path.substr(0, slash);
+        return dir + "/controls_" + slug + ".ini";
     }
 
     static std::vector<SDL_Scancode> parse_scancodes(const std::string& value) {
@@ -64,6 +96,7 @@ struct ControlsConfig {
                "# Edit values with SDL2 key names (comma-separated for alternates)\n"
                "# or SDL2 controller button names (a, b, x, y, leftshoulder, rightshoulder,\n"
                "# start, back, dpup, dpdown, dpleft, dpright, leftstick, rightstick).\n"
+               "# Per-controller profiles use controls_<controller_name>.ini in this folder.\n"
                "# Delete this file to regenerate defaults.\n"
                "\n"
                "[keyboard]\n"
@@ -93,7 +126,11 @@ struct ControlsConfig {
                "down = dpdown\n"
                "left = dpleft\n"
                "right = dpright\n"
-               "stick_deadzone_pct = 10\n";
+               "stick_deadzone_pct = 10\n"
+               "trigger_threshold_pct = 25\n"
+               "swap_sticks = 0\n"
+               "invert_left_x = 0\n"
+               "invert_left_y = 0\n";
     }
 
     void init_defaults(std::uint64_t pad_a, std::uint64_t pad_b,
@@ -131,23 +168,45 @@ struct ControlsConfig {
             {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, pad_right, false},
         };
         stick_deadzone_pct = 10;
+        trigger_threshold_pct = 25;
+        swap_sticks = false;
+        invert_left_x = false;
+        invert_left_y = false;
     }
 
-    bool load_or_create(const std::string& path,
+    static bool parse_bool(const std::string& v) {
+        const std::string l = lower(trim(v));
+        return l == "1" || l == "true" || l == "yes" || l == "on";
+    }
+
+    bool load_or_create(const std::string& base_path,
                         std::uint64_t pad_a, std::uint64_t pad_b,
                         std::uint64_t pad_x, std::uint64_t pad_y,
                         std::uint64_t pad_l, std::uint64_t pad_r,
                         std::uint64_t pad_plus, std::uint64_t pad_minus,
                         std::uint64_t pad_up, std::uint64_t pad_down,
-                        std::uint64_t pad_left, std::uint64_t pad_right) {
+                        std::uint64_t pad_left, std::uint64_t pad_right,
+                        const char* pad_name = nullptr) {
         init_defaults(pad_a, pad_b, pad_x, pad_y, pad_l, pad_r,
                       pad_plus, pad_minus, pad_up, pad_down, pad_left, pad_right);
-        std::ifstream in(path);
+
+        std::string target_path = base_path;
+        if (pad_name && *pad_name) {
+            const std::string per_pad = profile_path_for_pad(base_path, pad_name);
+            std::ifstream probe(per_pad);
+            if (probe.is_open()) {
+                target_path = per_pad;
+            }
+        }
+        active_profile_path = target_path;
+
+        std::ifstream in(target_path);
         if (!in.is_open()) {
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            std::ofstream out(base_path, std::ios::binary | std::ios::trunc);
             if (out.is_open()) {
                 out << default_ini_text();
             }
+            active_profile_path = base_path;
             return false;
         }
 
@@ -197,6 +256,22 @@ struct ControlsConfig {
                     stick_deadzone_pct = std::clamp(std::atoi(v.c_str()), 0, 40);
                     continue;
                 }
+                if (k == "trigger_threshold_pct") {
+                    trigger_threshold_pct = std::clamp(std::atoi(v.c_str()), 5, 90);
+                    continue;
+                }
+                if (k == "swap_sticks") {
+                    swap_sticks = parse_bool(v);
+                    continue;
+                }
+                if (k == "invert_left_x") {
+                    invert_left_x = parse_bool(v);
+                    continue;
+                }
+                if (k == "invert_left_y") {
+                    invert_left_y = parse_bool(v);
+                    continue;
+                }
                 const std::uint64_t bit = bit_for_name(k);
                 if (!bit) continue;
                 const SDL_GameControllerButton btn = SDL_GameControllerGetButtonFromString(lower(v).c_str());
@@ -227,6 +302,10 @@ struct ControlsConfig {
 
     int16_t deadzone_raw() const {
         return static_cast<int16_t>(std::clamp(stick_deadzone_pct, 0, 40) * 32767 / 100);
+    }
+
+    int16_t trigger_threshold_raw() const {
+        return static_cast<int16_t>(std::clamp(trigger_threshold_pct, 5, 90) * 32767 / 100);
     }
 };
 
