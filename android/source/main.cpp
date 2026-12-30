@@ -86,6 +86,19 @@ static void open_persistent_log(const std::string& ext_dir) {
     }
 }
 
+static std::string g_controls_path;
+static std::atomic<bool> g_controls_reload{false};
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeGetControlsPath(JNIEnv* env, jclass) {
+    return env->NewStringUTF(g_controls_path.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeReloadControls(JNIEnv*, jclass) {
+    g_controls_reload.store(true, std::memory_order_release);
+}
+
 static SDL_GameController* s_active_controller = nullptr;
 static SDL_Haptic* s_active_haptic = nullptr;
 
@@ -647,6 +660,13 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                              rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
     static std::uint64_t last_held = 0;
     diag.read_pad = [&controller, &audio] {
+        if (g_controls_reload.exchange(false, std::memory_order_acq_rel) && !g_controls_path.empty()) {
+            const bool loaded = g_controls.load_or_create(
+                g_controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
+                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
+            LOGI("Reloaded controls config %s (%s, deadzone=%d%%)", g_controls_path.c_str(),
+                 loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
+        }
         static std::uint64_t held_keys = 0;
         static std::uint64_t tap_keys = 0;
         auto map_scancode = [](SDL_Scancode sc) -> std::uint64_t {
@@ -918,11 +938,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             outrun::enhancements::texture_packs_set_launch_folder(retail_root);
             diag.save_directory = retail_root + "/SaveGame";
             diag.options_path = retail_root + "/options.ini";
-            const std::string controls_path = retail_root + "/controls.ini";
+            g_controls_path = retail_root + "/controls.ini";
             const bool loaded = g_controls.load_or_create(
-                controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
+                g_controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
                 rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
-            LOGI("Controls config %s (%s, deadzone=%d%%)", controls_path.c_str(),
+            LOGI("Controls config %s (%s, deadzone=%d%%)", g_controls_path.c_str(),
                  loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
         } else {
             bool has_ext_packs = false;
@@ -940,11 +960,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             outrun::enhancements::texture_packs_set_launch_folder(has_root_packs ? retail_root : ext_dir);
             diag.save_directory = ext_dir + "/SaveGame";
             diag.options_path = ext_dir + "/options.ini";
-            const std::string controls_path = ext_dir + "/controls.ini";
+            g_controls_path = ext_dir + "/controls.ini";
             const bool loaded = g_controls.load_or_create(
-                controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
+                g_controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
                 rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
-            LOGI("Controls config %s (%s, deadzone=%d%%)", controls_path.c_str(),
+            LOGI("Controls config %s (%s, deadzone=%d%%)", g_controls_path.c_str(),
                  loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
             if (!android_file_exists(diag.options_path) && android_file_exists(retail_root + "/options.ini")) {
                 if (std::FILE* src = std::fopen((retail_root + "/options.ini").c_str(), "rb")) {

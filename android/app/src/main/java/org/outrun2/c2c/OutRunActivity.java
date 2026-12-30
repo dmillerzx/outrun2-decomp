@@ -50,6 +50,8 @@ public class OutRunActivity extends SDLActivity {
     public static native void nativeOnActivityPaused(boolean paused);
     public static native void nativeOnSurfaceDestroyed();
     public static native void nativeOnSurfaceReady();
+    public static native String nativeGetControlsPath();
+    public static native void nativeReloadControls();
 
     /** Streams a chunk of an in-app HD pack HTTP GET response back to native pack_http.cpp. */
     public static native boolean nativeHttpChunk(long nativeCtx, byte[] data, int len, long total);
@@ -644,6 +646,194 @@ public class OutRunActivity extends SDLActivity {
                 }
             }
         }).start();
+    }
+
+    public void openControlsDialog() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                final String path = nativeGetControlsPath();
+                if (path == null || path.isEmpty()) {
+                    showInfoDialog("Edit Controls", "Game folder is not loaded yet. Launch into the menu first.");
+                    return;
+                }
+                final File file = new File(path);
+                final java.util.LinkedHashMap<String, String> kb = new java.util.LinkedHashMap<>();
+                final java.util.LinkedHashMap<String, String> pad = new java.util.LinkedHashMap<>();
+                final String[] keys = {"up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "start", "select"};
+                final String[] labels = {"Up", "Down", "Left", "Right", "A / Confirm", "B / Back", "X", "Y", "L (Shift Down)", "R (Shift Up)", "Start / Pause", "Select / View"};
+                final int[] deadzone = {10};
+
+                kb.put("up", "Up, W"); kb.put("down", "Down"); kb.put("left", "Left"); kb.put("right", "Right");
+                kb.put("a", "Z, C"); kb.put("b", "X, V"); kb.put("x", "A"); kb.put("y", "S");
+                kb.put("l", "Q, Left Shift"); kb.put("r", "E, Right Shift"); kb.put("start", "Return, Space"); kb.put("select", "Escape, Backspace");
+                pad.put("a", "a"); pad.put("b", "b"); pad.put("x", "x"); pad.put("y", "y");
+                pad.put("l", "leftshoulder"); pad.put("r", "rightshoulder"); pad.put("start", "start"); pad.put("select", "back");
+                pad.put("up", "dpup"); pad.put("down", "dpdown"); pad.put("left", "dpleft"); pad.put("right", "dpright");
+
+                if (file.exists()) {
+                    try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(file))) {
+                        String section = "";
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            String t = line.trim();
+                            if (t.isEmpty() || t.startsWith("#") || t.startsWith(";")) continue;
+                            if (t.startsWith("[") && t.endsWith("]")) {
+                                section = t.substring(1, t.length() - 1).trim().toLowerCase(java.util.Locale.ROOT);
+                                continue;
+                            }
+                            int eq = t.indexOf('=');
+                            if (eq < 0) continue;
+                            String k = t.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
+                            String v = t.substring(eq + 1).trim();
+                            if ("keyboard".equals(section) && kb.containsKey(k) && !v.isEmpty()) {
+                                kb.put(k, v);
+                            } else if ("controller".equals(section)) {
+                                if ("stick_deadzone_pct".equals(k)) {
+                                    try { deadzone[0] = Math.max(0, Math.min(40, Integer.parseInt(v))); } catch (NumberFormatException ignored) {}
+                                } else if (pad.containsKey(k) && !v.isEmpty()) {
+                                    pad.put(k, v);
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                String[] items = new String[keys.length + 1];
+                for (int i = 0; i < keys.length; ++i) {
+                    items[i] = labels[i] + "  [Pad: " + pad.get(keys[i]) + " | Key: " + kb.get(keys[i]) + "]";
+                }
+                items[keys.length] = "Stick Deadzone: " + deadzone[0] + "%";
+
+                new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Edit Controls (controls.ini)")
+                        .setItems(items, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, final int which) {
+                                if (which == keys.length) {
+                                    final String[] dzChoices = {"0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%"};
+                                    new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                            .setTitle("Stick Deadzone")
+                                            .setItems(dzChoices, new DialogInterface.OnClickListener() {
+                                                @Override
+                                                public void onClick(DialogInterface d2, int idx) {
+                                                    deadzone[0] = idx * 5;
+                                                    saveControlsIni(file, keys, kb, pad, deadzone[0]);
+                                                    nativeReloadControls();
+                                                    openControlsDialog();
+                                                }
+                                            })
+                                            .setNegativeButton("Cancel", null)
+                                            .show();
+                                    return;
+                                }
+                                final String actionKey = keys[which];
+                                final String actionLabel = labels[which];
+                                final AlertDialog capture = new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                        .setTitle("Bind " + actionLabel)
+                                        .setMessage("Press a controller button or keyboard key.\n\nCurrent Pad: " + pad.get(actionKey) + "\nCurrent Key: " + kb.get(actionKey))
+                                        .setNegativeButton("Cancel", null)
+                                        .create();
+                                capture.setOnKeyListener(new DialogInterface.OnKeyListener() {
+                                    @Override
+                                    public boolean onKey(DialogInterface d, int keyCode, android.view.KeyEvent event) {
+                                        if (event.getAction() != android.view.KeyEvent.ACTION_DOWN) return false;
+                                        if (keyCode == android.view.KeyEvent.KEYCODE_BACK && (event.getSource() & android.view.InputDevice.SOURCE_GAMEPAD) == 0) {
+                                            capture.dismiss();
+                                            return true;
+                                        }
+                                        String padBtn = androidKeyCodeToSdlButton(keyCode);
+                                        if (padBtn != null) {
+                                            pad.put(actionKey, padBtn);
+                                            saveControlsIni(file, keys, kb, pad, deadzone[0]);
+                                            nativeReloadControls();
+                                            capture.dismiss();
+                                            openControlsDialog();
+                                            return true;
+                                        }
+                                        String sdlKey = androidKeyCodeToSdlKey(keyCode);
+                                        if (sdlKey != null) {
+                                            kb.put(actionKey, sdlKey);
+                                            saveControlsIni(file, keys, kb, pad, deadzone[0]);
+                                            nativeReloadControls();
+                                            capture.dismiss();
+                                            openControlsDialog();
+                                            return true;
+                                        }
+                                        return false;
+                                    }
+                                });
+                                capture.show();
+                            }
+                        })
+                        .setNeutralButton("Reset Defaults", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                if (file.exists()) file.delete();
+                                nativeReloadControls();
+                                showInfoDialog("Controls Reset", "Restored default keyboard and controller bindings.");
+                            }
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+            }
+        });
+    }
+
+    private void saveControlsIni(File file, String[] keys, java.util.Map<String, String> kb, java.util.Map<String, String> pad, int deadzonePct) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# OutRun 2006 Android keyboard and controller bindings\n\n[keyboard]\n");
+        for (String k : keys) sb.append(k).append(" = ").append(kb.get(k)).append('\n');
+        sb.append("\n[controller]\n");
+        for (String k : keys) sb.append(k).append(" = ").append(pad.get(k)).append('\n');
+        sb.append("stick_deadzone_pct = ").append(deadzonePct).append('\n');
+        try (FileOutputStream fos = new FileOutputStream(file, false)) {
+            fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            showInfoDialog("Save Failed", "Could not write controls.ini: " + e.getMessage());
+        }
+    }
+
+    private static String androidKeyCodeToSdlButton(int code) {
+        switch (code) {
+            case android.view.KeyEvent.KEYCODE_BUTTON_A: return "a";
+            case android.view.KeyEvent.KEYCODE_BUTTON_B: return "b";
+            case android.view.KeyEvent.KEYCODE_BUTTON_X: return "x";
+            case android.view.KeyEvent.KEYCODE_BUTTON_Y: return "y";
+            case android.view.KeyEvent.KEYCODE_BUTTON_L1: return "leftshoulder";
+            case android.view.KeyEvent.KEYCODE_BUTTON_R1: return "rightshoulder";
+            case android.view.KeyEvent.KEYCODE_BUTTON_START: return "start";
+            case android.view.KeyEvent.KEYCODE_BUTTON_SELECT: return "back";
+            case android.view.KeyEvent.KEYCODE_BUTTON_THUMBL: return "leftstick";
+            case android.view.KeyEvent.KEYCODE_BUTTON_THUMBR: return "rightstick";
+            case android.view.KeyEvent.KEYCODE_DPAD_UP: return "dpup";
+            case android.view.KeyEvent.KEYCODE_DPAD_DOWN: return "dpdown";
+            case android.view.KeyEvent.KEYCODE_DPAD_LEFT: return "dpleft";
+            case android.view.KeyEvent.KEYCODE_DPAD_RIGHT: return "dpright";
+            default: return null;
+        }
+    }
+
+    private static String androidKeyCodeToSdlKey(int code) {
+        if (code >= android.view.KeyEvent.KEYCODE_A && code <= android.view.KeyEvent.KEYCODE_Z) {
+            return String.valueOf((char) ('A' + (code - android.view.KeyEvent.KEYCODE_A)));
+        }
+        if (code >= android.view.KeyEvent.KEYCODE_0 && code <= android.view.KeyEvent.KEYCODE_9) {
+            return String.valueOf((char) ('0' + (code - android.view.KeyEvent.KEYCODE_0)));
+        }
+        switch (code) {
+            case android.view.KeyEvent.KEYCODE_SPACE: return "Space";
+            case android.view.KeyEvent.KEYCODE_ENTER: return "Return";
+            case android.view.KeyEvent.KEYCODE_ESCAPE: return "Escape";
+            case android.view.KeyEvent.KEYCODE_DEL: return "Backspace";
+            case android.view.KeyEvent.KEYCODE_TAB: return "Tab";
+            case android.view.KeyEvent.KEYCODE_SHIFT_LEFT: return "Left Shift";
+            case android.view.KeyEvent.KEYCODE_SHIFT_RIGHT: return "Right Shift";
+            case android.view.KeyEvent.KEYCODE_CTRL_LEFT: return "Left Ctrl";
+            case android.view.KeyEvent.KEYCODE_CTRL_RIGHT: return "Right Ctrl";
+            default: return null;
+        }
     }
 
     public void openCustomDriverDialog() {

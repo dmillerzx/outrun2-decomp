@@ -1093,6 +1093,21 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         });
         card.addView(mQuitEditBtn, ep);
 
+        // Keyboard & controller remapping dialog (controls.ini)
+        TextView ctrlBtn = pill("Edit Controls", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        cpLp.bottomMargin = dp(10);
+        ctrlBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                hideQuit();
+                if (mActivity instanceof OutRunActivity) {
+                    ((OutRunActivity) mActivity).openControlsDialog();
+                }
+            }
+        });
+        card.addView(ctrlBtn, cpLp);
+
         // Custom Vulkan Driver (.zip) picker (AdrenoTools: Turnip / PanVK compatible)
         TextView drvBtn = pill("Vulkan Driver", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
         LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(
