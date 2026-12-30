@@ -72,3 +72,8 @@ AGENTS.md
 
 # Optional owned Xbox disc images must never be published.
 *.[cC][vV][mM]
+
+# Local Android Gradle/packaging outputs
+android/.gradle/
+android/app/src/main/jniLibs/arm64-v8a/libmain.so
+dist/
