@@ -62,6 +62,17 @@
 
 ---
 
+### Upstream vs. This Fork
+
+> **Latest Verified Build:** [`v1.1.16-preview`](https://github.com/dmillerzx/outrun2-decomp/releases/latest) — verified 1080p 60 FPS on Retroid Pocket 5 (Snapdragon 865 / Adreno 650)
+
+| | Upstream (`r4dius/outrun2-decomp`) | This Fork (`dmillerzx/outrun2-decomp`) |
+| :--- | :--- | :--- |
+| **Target Hardware** | Desktop & consoles (Windows/Linux/Switch/PS5/Xbox) | Android `arm64-v8a` handhelds (RP5 primary target) |
+| **APK Releases / Obtainium** | No Android release APKs | Signed, Obtainium-ready APKs + `.sha256` checksums |
+| **Key Additions** | Core decomp & shared Vulkan renderer | In-app HD pack downloads, Edit Controls (`controls.ini`) & per-pad profiles, moveable touch controls, sleep/wake recovery, Adreno fixes |
+| **Issue Tracker** | Upstream desktop/console tracker | [Android Issues](https://github.com/dmillerzx/outrun2-decomp/issues) |
+
 ### What Makes This Android Fork Different
 
 | Feature | Android Handheld Implementation |
