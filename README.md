@@ -75,7 +75,7 @@ Only the unmodified **Steam PC** release of *OutRun 2006: Coast 2 Coast* works. 
 | :--- | :--- | :--- | :--- |
 | `OR2006C2C.EXE` *(or pre-generated `OR2006C2C.cache`)* | **Required** | Unmodified **Steam PC** build (`962,560` bytes; every extracted range verified against `src/system/exe_image_ranges.inc` SHA-256 hashes) | `<game_root>/OR2006C2C.EXE` |
 | `Cars/`, `Media/`, `Scripts/`, `Stage/`, `Sprite/` | **Required** | Unmodified Steam PC asset directories | `<game_root>/` |
-| HD Texture Packs (`*.zip` or unpacked folders) | Optional | `OutRun2006Tweaks`-compatible packs (supports in-app download in **ENHANCEMENTS > GRAPHICS > HD PACK** or manual copy) | `<game_root>/packs/<pack>.zip` or `<game_root>/packs/<pack>/` |
+| HD Texture Packs (`*.zip` or unpacked folders) | Optional | `OutRun2006Tweaks`-compatible packs (supports in-app download in **OPTIONS > INTERFACE > HD PACK** or manual copy) | `<game_root>/packs/<pack>.zip` or `<game_root>/packs/<pack>/` |
 | Arcade (*OutRun 2 SP SDX* Lindbergh) | Optional | Original arcade `data/` tree (`or2g/disk0/Jennifer/data`) for arcade textures & models | `<game_root>/arcade/data/` (or directly in `<game_root>/arcade/`) |
 | Xbox Bonus Courses (*OutRun 2* Xbox) | Optional | Original Xbox `media/data2.cvm` (Scud Race 6A–6D & Daytona USA 2 7A–7C) | `<game_root>/xbox/data2.cvm` |
 | Scud Race F40 Extra Car | Optional | Original Scud Race ROM archive (auto-converted to `extra/scud_f40_gte_pmt.sz`) | `<game_root>/extra/scud.zip` |
