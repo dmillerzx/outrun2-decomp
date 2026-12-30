@@ -26,6 +26,7 @@
 #include "platform/retail_asset_store.hpp"
 #include "setup_display.hpp"
 #include "pack_http.hpp"
+#include "controls_config.hpp"
 #include "system/exe_image.hpp"
 #include "system/files.hpp"
 #include "system/network_bsd.hpp"
@@ -641,24 +642,15 @@ extern "C" int SDL_main(int argc, char* argv[]) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
     };
 
+    static outrun::android_runtime::ControlsConfig g_controls;
+    g_controls.init_defaults(rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
+                             rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
     static std::uint64_t last_held = 0;
     diag.read_pad = [&controller, &audio] {
         static std::uint64_t held_keys = 0;
         static std::uint64_t tap_keys = 0;
         auto map_scancode = [](SDL_Scancode sc) -> std::uint64_t {
-            if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_SPACE) return rt::PadPlus;
-            if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_BACKSPACE) return rt::PadMinus;
-            if (sc == SDL_SCANCODE_Z || sc == SDL_SCANCODE_C) return rt::PadA;
-            if (sc == SDL_SCANCODE_X || sc == SDL_SCANCODE_V) return rt::PadB;
-            if (sc == SDL_SCANCODE_A) return rt::PadX;
-            if (sc == SDL_SCANCODE_S) return rt::PadY;
-            if (sc == SDL_SCANCODE_UP || sc == SDL_SCANCODE_W) return rt::PadUp;
-            if (sc == SDL_SCANCODE_DOWN) return rt::PadDown;
-            if (sc == SDL_SCANCODE_LEFT) return rt::PadLeft;
-            if (sc == SDL_SCANCODE_RIGHT) return rt::PadRight;
-            if (sc == SDL_SCANCODE_Q || sc == SDL_SCANCODE_LSHIFT) return rt::PadL;
-            if (sc == SDL_SCANCODE_E || sc == SDL_SCANCODE_RSHIFT) return rt::PadR;
-            return 0;
+            return g_controls.map_scancode(sc);
         };
         auto process_events = [&]() {
             SDL_Event ev;
@@ -756,25 +748,25 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 const int32_t mag = std::clamp(int32_t(std::lround(curved * 32767.0f)), 0, 32767);
                 return int16_t(v < 0 ? -mag : mag);
             };
-            constexpr int16_t kDeadzone10Pct = 3276;
-            p.left.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX), kDeadzone10Pct);
-            p.left.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY), kDeadzone10Pct);
-            p.right.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), kDeadzone10Pct);
-            p.right.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), kDeadzone10Pct);
+            const int16_t deadzone_raw = g_controls.deadzone_raw();
+            p.left.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX), deadzone_raw);
+            p.left.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY), deadzone_raw);
+            p.right.x = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), deadzone_raw);
+            p.right.y = apply_stick_curve(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), deadzone_raw);
 
             const bool nintendo_pad = outrun::enhancements::pad_layout_nintendo();
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) held |= nintendo_pad ? rt::PadB : rt::PadA;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) held |= nintendo_pad ? rt::PadA : rt::PadB;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) held |= nintendo_pad ? rt::PadY : rt::PadX;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y)) held |= nintendo_pad ? rt::PadX : rt::PadY;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) held |= rt::PadL;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) held |= rt::PadR;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START)) held |= rt::PadPlus;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_BACK)) held |= rt::PadMinus;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) held |= rt::PadUp;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) held |= rt::PadDown;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) held |= rt::PadLeft;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) held |= rt::PadRight;
+            for (const auto& pb : g_controls.pad_buttons) {
+                if (pb.button == SDL_CONTROLLER_BUTTON_INVALID) continue;
+                if (!SDL_GameControllerGetButton(controller, pb.button)) continue;
+                std::uint64_t bit = pb.pad_bit;
+                if (nintendo_pad && pb.face_button) {
+                    if (bit == rt::PadA) bit = rt::PadB;
+                    else if (bit == rt::PadB) bit = rt::PadA;
+                    else if (bit == rt::PadX) bit = rt::PadY;
+                    else if (bit == rt::PadY) bit = rt::PadX;
+                }
+                held |= bit;
+            }
             if (SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller)) {
                 const Uint8 hat = SDL_JoystickGetHat(joy, 0);
                 if (hat & SDL_HAT_UP) held |= rt::PadUp;
@@ -926,15 +918,34 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             outrun::enhancements::texture_packs_set_launch_folder(retail_root);
             diag.save_directory = retail_root + "/SaveGame";
             diag.options_path = retail_root + "/options.ini";
+            const std::string controls_path = retail_root + "/controls.ini";
+            const bool loaded = g_controls.load_or_create(
+                controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
+                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
+            LOGI("Controls config %s (%s, deadzone=%d%%)", controls_path.c_str(),
+                 loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
         } else {
-            bool has_root_packs = false;
-            if (DIR* pdir = opendir((retail_root + "/packs").c_str())) {
+            bool has_ext_packs = false;
+            if (DIR* pdir = opendir((ext_dir + "/packs").c_str())) {
                 closedir(pdir);
-                has_root_packs = true;
+                has_ext_packs = true;
+            }
+            bool has_root_packs = false;
+            if (!has_ext_packs) {
+                if (DIR* pdir = opendir((retail_root + "/packs").c_str())) {
+                    closedir(pdir);
+                    has_root_packs = true;
+                }
             }
             outrun::enhancements::texture_packs_set_launch_folder(has_root_packs ? retail_root : ext_dir);
             diag.save_directory = ext_dir + "/SaveGame";
             diag.options_path = ext_dir + "/options.ini";
+            const std::string controls_path = ext_dir + "/controls.ini";
+            const bool loaded = g_controls.load_or_create(
+                controls_path, rt::PadA, rt::PadB, rt::PadX, rt::PadY, rt::PadL, rt::PadR,
+                rt::PadPlus, rt::PadMinus, rt::PadUp, rt::PadDown, rt::PadLeft, rt::PadRight);
+            LOGI("Controls config %s (%s, deadzone=%d%%)", controls_path.c_str(),
+                 loaded ? "loaded" : "created defaults", g_controls.stick_deadzone_pct);
             if (!android_file_exists(diag.options_path) && android_file_exists(retail_root + "/options.ini")) {
                 if (std::FILE* src = std::fopen((retail_root + "/options.ini").c_str(), "rb")) {
                     if (std::FILE* dst = std::fopen(diag.options_path.c_str(), "wb")) {
