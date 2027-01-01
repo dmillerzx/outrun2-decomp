@@ -1061,7 +1061,7 @@ void VulkanD3D9Device::flush(CpuPreparationProfile::Sample* sample){
         if(geometry&&geometry_size>=64){platform::GoalRenderTrace::Matrix words;std::memcpy(words.data(),geometry,64);sample.geometry_hash=platform::GoalRenderTrace::hash(words);}
         goal_trace_frame_->record_gpu(sample);
     }
-    if(samples){const auto command=context_.bind_draw(bindings);context_.begin_occlusion();
+    if(samples){context_.prepare_occlusion();const auto command=context_.bind_draw(bindings);context_.begin_occlusion();
         if(native_vertices_&&!native_up_)vkCmdDrawIndexed(command,native_count_,1,native_start_,native_base_,0);
         else vkCmdDraw(command,native_up_?native_count_:unsigned(batch_.size()),1,0,0);
     }else{
@@ -1081,8 +1081,8 @@ void VulkanD3D9Device::flush(CpuPreparationProfile::Sample* sample){
     }
 #endif
     ++submitted_draws;
-    if(samples){const auto index=context_.end_occlusion();const auto epoch=context_.recording_epoch();
-        for(auto& [handle,q]:gpu_queries_)if(q.active){query_draws_.push_back({epoch,index,handle,q.generation});++q.outstanding;}}
+    if(samples){const auto index=context_.end_occlusion();if(index!=~0u){const auto epoch=context_.recording_epoch();
+        for(auto& [handle,q]:gpu_queries_)if(q.active){query_draws_.push_back({epoch,index,handle,q.generation});++q.outstanding;}}}
     batch_.clear();batch_rhw_=false;native_vertices_=false;native_up_=false;
 }
 void VulkanD3D9Device::retire_queries(std::uint64_t epoch,const std::vector<std::uint64_t>& samples){

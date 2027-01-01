@@ -249,7 +249,9 @@ public:
     std::uint64_t samples_passed()const{return samples_passed_;}
     // Occlusion results arrive when the recording that holds them retires
     // (its fence signals), like D3D9 GetData returning S_FALSE meanwhile.
-    void begin_occlusion(); unsigned end_occlusion();
+    // Call prepare_occlusion() before bind_draw() so query pool creation and
+    // reset never tear down the active render pass mid-draw.
+    void prepare_occlusion(); void begin_occlusion(); unsigned end_occlusion();
     std::uint64_t recording_epoch()const{return recording_epoch_;}
     using RetireListener=std::function<void(std::uint64_t epoch,const std::vector<std::uint64_t>& samples)>;
     unsigned add_retire_listener(RetireListener);

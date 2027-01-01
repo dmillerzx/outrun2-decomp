@@ -1025,7 +1025,7 @@ VkCommandBuffer Context::bind_draw(const DrawBindings& next){
 }
 void Context::end_pass(){
     if(pass_live_){if(query_live_)throw std::runtime_error("End render pass inside occlusion query");
-        flush_recorded_draws();vkCmdEndRenderPass(command_);pass_live_=pass_parallel_=false;}
+        flush_recorded_draws();vkCmdEndRenderPass(command_);pass_live_=pass_parallel_=false;bindings_valid_=false;}
 }
 void Context::transition_image(const Texture& t,VkImageLayout layout){
     if(!t)return;start();
@@ -1744,7 +1744,7 @@ void Context::end_effect_timing(unsigned effect){
     flush_recorded_draws();auto& f=frames_[frame_];
     if(f.timestamps){vkCmdWriteTimestamp(command_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,f.timestamps,3+effect*2);f.effect_timing|=1u<<effect;}
 }
-void Context::begin_occlusion(){
+void Context::prepare_occlusion(){
     start();if(pass_live_&&pass_parallel_)target(active_,false);auto& f=frames_[frame_];
     const unsigned query_capacity=occlusion_query_capacity();
     if(!f.occlusion){
@@ -1767,15 +1767,33 @@ void Context::begin_occlusion(){
         throw std::runtime_error("Vulkan per-submission draw limit exceeded");
 #endif
     }
-    if(!pass_live_||query_live_)throw std::runtime_error("Invalid Vulkan occlusion begin");
-    // Reset only a block that will be used, outside the render pass, if not already reset in start_recording().
+    if(query_live_)throw std::runtime_error("Invalid Vulkan occlusion prepare");
+    // Reset only a block that will be used, outside the render pass and before bind_draw(),
+    // so an active mid-draw render pass is never restarted after pipeline/state bindings.
     constexpr unsigned ResetBatch=256;
     if(f.queries>=f.reset_queries){
         const unsigned count=std::min(ResetBatch,query_capacity-f.queries);
-        const auto current=active_;end_pass();
-        vkCmdResetQueryPool(command_,f.occlusion,f.queries,count);target(current,false);
+        if(pass_live_){
+            const auto current=active_;end_pass();
+            vkCmdResetQueryPool(command_,f.occlusion,f.queries,count);target(current,false);
+        }else{
+            vkCmdResetQueryPool(command_,f.occlusion,f.queries,count);
+        }
         f.reset_queries=f.queries+count;
     }
+}
+void Context::begin_occlusion(){
+    start();auto& f=frames_[frame_];
+    const unsigned query_capacity=occlusion_query_capacity();
+    if(!f.occlusion||f.queries>=query_capacity||f.queries>=f.reset_queries){
+#if defined(__ANDROID__) || defined(ANDROID)
+        return;
+#else
+        if(f.queries>=query_capacity)throw std::runtime_error("Vulkan per-submission draw limit exceeded");
+        throw std::runtime_error("Vulkan occlusion pool not prepared before bind_draw");
+#endif
+    }
+    if(!pass_live_||pass_parallel_||query_live_)throw std::runtime_error("Invalid Vulkan occlusion begin");
 #if defined(__ANDROID__) || defined(ANDROID)
     vkCmdBeginQuery(command_,f.occlusion,f.queries,0);
 #else
