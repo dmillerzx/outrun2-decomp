@@ -218,7 +218,7 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
                         c.setVisibility(show ? View.VISIBLE : View.GONE);
                     }
                 }
-                if (mQuitHint != null) mQuitHint.setVisibility(show ? View.GONE : View.VISIBLE);
+                if (mQuitHint != null) mQuitHint.setVisibility(View.VISIBLE);
                 if (mQuitEditBtn != null) mQuitEditBtn.setVisibility(show ? View.VISIBLE : View.GONE);
                 if (!show) {
                     mHeld = 0;
@@ -1075,18 +1075,18 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         card.addView(sub);
 
         mQuitHint = new TextView(mActivity);
-        mQuitHint.setText("Controller:  A = Yes    B = No");
+        mQuitHint.setText("Controller:  D-Pad = Select   A = Open   B = Close");
         mQuitHint.setTextColor(Color.rgb(90, 90, 90));
         mQuitHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        mQuitHint.setPadding(dp(2), 0, 0, dp(12));
-        mQuitHint.setVisibility(mVisible ? View.GONE : View.VISIBLE);
+        mQuitHint.setPadding(dp(2), 0, 0, dp(10));
+        mQuitHint.setVisibility(View.VISIBLE);
         card.addView(mQuitHint);
 
         // Quick access to Edit Touch Layout from the power menu when touch controls are active
         mQuitEditBtn = pill("Edit Touch Layout", Color.rgb(218, 226, 240), Color.rgb(20, 68, 150));
         LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        ep.bottomMargin = dp(10);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        ep.bottomMargin = dp(8);
         mQuitEditBtn.setVisibility(mVisible ? View.VISIBLE : View.GONE);
         mQuitEditBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) { enterEditMode(); }
@@ -1096,8 +1096,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         // Keyboard & controller remapping dialog (controls.ini)
         TextView ctrlBtn = pill("Edit Controls", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
         LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        cpLp.bottomMargin = dp(10);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        cpLp.bottomMargin = dp(8);
         ctrlBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
                 hideQuit();
@@ -1111,8 +1111,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         // Custom Vulkan Driver (.zip) picker (AdrenoTools: Turnip / PanVK compatible)
         TextView drvBtn = pill("Vulkan Driver", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
         LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        dpLp.bottomMargin = dp(10);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        dpLp.bottomMargin = dp(8);
         drvBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
                 hideQuit();
@@ -1123,15 +1123,48 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         });
         card.addView(drvBtn, dpLp);
 
+        // Diagnostics & Share Log row
+        LinearLayout diagRow = new LinearLayout(mActivity);
+        diagRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView diagBtn = pill("Diagnostics", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
+        TextView logBtn = pill("Share Log", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
+        diagBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        logBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams dLp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        LinearLayout.LayoutParams dLp2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        dLp2.leftMargin = dp(8);
+        diagRow.addView(diagBtn, dLp1);
+        diagRow.addView(logBtn, dLp2);
+        LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drLp.bottomMargin = dp(10);
+        card.addView(diagRow, drLp);
+        diagBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                hideQuit();
+                if (mActivity instanceof OutRunActivity) {
+                    ((OutRunActivity) mActivity).openDiagnosticsDialog();
+                }
+            }
+        });
+        logBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                hideQuit();
+                if (mActivity instanceof OutRunActivity) {
+                    ((OutRunActivity) mActivity).shareLog();
+                }
+            }
+        });
+
         LinearLayout row = new LinearLayout(mActivity);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        TextView yes = pill("Yes", Color.rgb(10, 124, 255), Color.WHITE);
-        TextView no = pill("No", Color.rgb(224, 224, 226), Color.rgb(229, 57, 53));
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        LinearLayout.LayoutParams rp2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        TextView yes = pill("Quit", Color.rgb(229, 57, 53), Color.WHITE);
+        TextView no = pill("Resume", Color.rgb(10, 124, 255), Color.WHITE);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        LinearLayout.LayoutParams rp2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
         rp2.leftMargin = dp(8);
-        row.addView(yes, rp);
-        row.addView(no, rp2);
+        row.addView(no, rp);
+        row.addView(yes, rp2);
         card.addView(row);
 
         yes.setOnClickListener(new View.OnClickListener() {
@@ -1141,7 +1174,10 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
             @Override public void onClick(View view) { hideQuit(); }
         });
 
-        mQuitLayer.addView(card, new FrameLayout.LayoutParams(dp(290),
+        mQuitItems = new TextView[] { mQuitEditBtn, ctrlBtn, drvBtn, diagBtn, logBtn, no, yes };
+        mQuitDefaultIdx = 5; // Resume
+
+        mQuitLayer.addView(card, new FrameLayout.LayoutParams(dp(300),
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         mRoot.addView(mQuitLayer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1158,6 +1194,66 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         t.setGravity(Gravity.CENTER);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         return t;
+    }
+
+    private TextView[] mQuitItems;
+    private int mQuitFocusIdx = 5;
+    private int mQuitDefaultIdx = 5;
+
+    private void updateQuitFocusHighlight() {
+        if (mQuitItems == null) return;
+        for (int i = 0; i < mQuitItems.length; ++i) {
+            TextView tv = mQuitItems[i];
+            if (tv == null) continue;
+            android.graphics.drawable.Drawable bg = tv.getBackground();
+            if (bg instanceof GradientDrawable) {
+                GradientDrawable gd = (GradientDrawable) bg;
+                if (i == mQuitFocusIdx) {
+                    gd.setStroke(dp(3), Color.rgb(255, 196, 0));
+                } else {
+                    gd.setStroke(0, Color.TRANSPARENT);
+                }
+            }
+        }
+    }
+
+    void moveQuitFocus(int delta) {
+        if (mQuitItems == null || mQuitItems.length == 0) return;
+        int cur = mQuitFocusIdx;
+        // Skip paired horizontal items cleanly: 0=EditTouch, 1=EditCtrl, 2=Driver, 3/4=Diag/Log, 5/6=Resume/Quit
+        if (delta > 0) {
+            if (cur == 3 || cur == 4) cur = 5;
+            else if (cur == 5 || cur == 6) cur = 0;
+            else cur = cur + 1;
+        } else {
+            if (cur == 3 || cur == 4) cur = 2;
+            else if (cur == 5 || cur == 6) cur = 3;
+            else if (cur == 0) cur = 5;
+            else cur = cur - 1;
+        }
+        // Skip hidden Edit Touch Layout when touch overlay is hidden
+        if (cur == 0 && (mQuitEditBtn == null || mQuitEditBtn.getVisibility() != View.VISIBLE)) {
+            cur = delta > 0 ? 1 : 5;
+        }
+        mQuitFocusIdx = Math.max(0, Math.min(mQuitItems.length - 1, cur));
+        updateQuitFocusHighlight();
+    }
+
+    void moveQuitHorizontal(int delta) {
+        if (mQuitItems == null) return;
+        if (mQuitFocusIdx == 3 && delta > 0) mQuitFocusIdx = 4;
+        else if (mQuitFocusIdx == 4 && delta < 0) mQuitFocusIdx = 3;
+        else if (mQuitFocusIdx == 5 && delta > 0) mQuitFocusIdx = 6;
+        else if (mQuitFocusIdx == 6 && delta < 0) mQuitFocusIdx = 5;
+        updateQuitFocusHighlight();
+    }
+
+    void activateQuitFocus() {
+        if (mQuitItems == null || mQuitFocusIdx < 0 || mQuitFocusIdx >= mQuitItems.length) return;
+        TextView tv = mQuitItems[mQuitFocusIdx];
+        if (tv != null && tv.getVisibility() == View.VISIBLE) {
+            tv.performClick();
+        }
     }
 
     boolean isQuitShowing() {
@@ -1181,6 +1277,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
     private void showQuitPrompt() {
         mHeld = 0;
         push();
+        mQuitFocusIdx = mQuitDefaultIdx;
+        updateQuitFocusHighlight();
         mQuitLayer.setVisibility(View.VISIBLE);
     }
 

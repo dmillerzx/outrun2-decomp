@@ -190,9 +190,17 @@ public class OutRunActivity extends SDLActivity {
             final boolean down = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0;
             if (o.isQuitShowing()) {
                 if (down) {
-                    if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_DPAD_CENTER
+                    if (k == KeyEvent.KEYCODE_DPAD_UP) {
+                        o.moveQuitFocus(-1);
+                    } else if (k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                        o.moveQuitFocus(1);
+                    } else if (k == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        o.moveQuitHorizontal(-1);
+                    } else if (k == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                        o.moveQuitHorizontal(1);
+                    } else if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_DPAD_CENTER
                             || k == KeyEvent.KEYCODE_ENTER) {
-                        o.confirmQuit();
+                        o.activateQuitFocus();
                     } else if (k == KeyEvent.KEYCODE_BUTTON_B || k == KeyEvent.KEYCODE_BACK) {
                         o.hideQuit();
                     }
@@ -974,6 +982,147 @@ public class OutRunActivity extends SDLActivity {
             case android.view.KeyEvent.KEYCODE_CTRL_RIGHT: return "Right Ctrl";
             default: return null;
         }
+    }
+
+    public void shareLog() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                File extDir = getExternalFilesDir(null);
+                File logFile = (extDir != null) ? new File(extDir, LogFileProvider.LOG_FILE_NAME) : null;
+                if (logFile == null || !logFile.isFile()) {
+                    showInfoDialog("Share Log", "No outrun2006.log file found yet.");
+                    return;
+                }
+                try {
+                    Intent intent = new Intent(Intent.ACTION_SEND);
+                    intent.setType("text/plain");
+                    intent.putExtra(Intent.EXTRA_SUBJECT, "OutRun 2006 Android Log");
+                    intent.putExtra(Intent.EXTRA_STREAM, LogFileProvider.getLogUri());
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(intent, "Share outrun2006.log"));
+                } catch (Exception e) {
+                    showInfoDialog("Share Log Failed", e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    private String buildDiagnosticsSummary() {
+        StringBuilder sb = new StringBuilder();
+        String verName = "?";
+        int verCode = 0;
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            verName = pi.versionName != null ? pi.versionName : "?";
+            verCode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                    ? (int) pi.getLongVersionCode() : pi.versionCode;
+        } catch (Exception ignored) {}
+
+        sb.append("App: v").append(verName).append(" (vc=").append(verCode).append(")\n");
+        sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(" | Android ").append(Build.VERSION.RELEASE)
+                .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        sb.append("Driver: ").append(readActiveDriverLabel()).append('\n');
+        File sentinel = new File(getFilesDir(), "gpu_driver_loading.sentinel");
+        sb.append("Driver Crash-Guard Sentinel: ").append(sentinel.exists() ? "TRIPPED" : "OK").append('\n');
+        sb.append("All Files Access: ").append(hasAllFilesAccess() ? "Granted" : "Denied").append('\n');
+
+        String padName = "";
+        String ctrlPath = "";
+        if (!SDLActivity.mBrokenLibraries) {
+            try { padName = nativeGetActivePadName(); } catch (Throwable ignored) {}
+            try { ctrlPath = nativeGetControlsPath(); } catch (Throwable ignored) {}
+        }
+        sb.append("Controller: ").append((padName != null && !padName.isEmpty()) ? padName : "None").append('\n');
+
+        File extDir = getExternalFilesDir(null);
+        String gamePath = "";
+        if (extDir != null) {
+            File gp = new File(extDir, "game_path.txt");
+            if (gp.isFile()) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(gp), StandardCharsets.UTF_8))) {
+                    String line = br.readLine();
+                    if (line != null) gamePath = line.trim();
+                } catch (Exception ignored) {}
+            }
+        }
+        sb.append("Game Path: ").append(!gamePath.isEmpty() ? gamePath : "(auto / unset)").append('\n');
+        if (ctrlPath != null && !ctrlPath.isEmpty()) {
+            File cf = new File(ctrlPath);
+            sb.append("controls.ini: ").append(cf.isFile() ? "Present" : "Defaults").append('\n');
+            if (cf.getParentFile() != null) {
+                File opt = new File(cf.getParentFile(), "options.ini");
+                sb.append("options.ini: ").append(opt.isFile() ? "Present" : "Defaults").append('\n');
+            }
+        }
+
+        File logFile = (extDir != null) ? new File(extDir, LogFileProvider.LOG_FILE_NAME) : null;
+        if (logFile == null || !logFile.isFile()) {
+            sb.append("\nLog: outrun2006.log not found yet.");
+            return sb.toString();
+        }
+        String gpuLine = null;
+        String initLine = null;
+        String d3d9Line = null;
+        String lastFrame = null;
+        int errorCount = 0;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(logFile), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.contains("Vulkan GPU:")) gpuLine = line.trim();
+                else if (line.contains("[vk-init]")) initLine = line.trim();
+                else if (line.contains("[vk-d3d9]")) d3d9Line = line.trim();
+                else if (line.contains("[Presenter::draw]")) lastFrame = line.trim();
+                if (line.contains("VK_ERROR") || line.contains("VUID-") || line.contains("Invalid Vulkan")
+                        || (line.contains("fault=") && !line.contains("fault=0x0"))) {
+                    ++errorCount;
+                }
+            }
+        } catch (Exception e) {
+            sb.append("\nLog Read Error: ").append(e.getMessage());
+            return sb.toString();
+        }
+        sb.append("\n--- Log Summary (").append(logFile.length() / 1024).append(" KB) ---\n");
+        if (gpuLine != null) sb.append(gpuLine).append('\n');
+        if (initLine != null) sb.append(initLine).append('\n');
+        if (d3d9Line != null) sb.append(d3d9Line).append('\n');
+        if (lastFrame != null) sb.append(lastFrame).append('\n');
+        sb.append("Error/Fault Lines: ").append(errorCount);
+        return sb.toString();
+    }
+
+    public void openDiagnosticsDialog() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                final String summary = buildDiagnosticsSummary();
+                new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("GPU / Diagnostics")
+                        .setMessage(summary)
+                        .setPositiveButton("Share Log", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                shareLog();
+                            }
+                        })
+                        .setNeutralButton("Copy Summary", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                android.content.ClipboardManager cm =
+                                        (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                if (cm != null) {
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("OutRun 2006 Diagnostics", summary));
+                                    android.widget.Toast.makeText(OutRunActivity.this, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+            }
+        });
     }
 
     public void openCustomDriverDialog() {
