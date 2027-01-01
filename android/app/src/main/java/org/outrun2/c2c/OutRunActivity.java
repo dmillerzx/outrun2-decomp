@@ -4,6 +4,8 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -18,6 +20,8 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.RelativeLayout;
+import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -25,11 +29,19 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 import org.json.JSONObject;
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
@@ -38,6 +50,25 @@ public class OutRunActivity extends SDLActivity {
     private static final int REQ_PICK_GAME_DIR = 4101;
     private static final int REQ_ALL_FILES_ACCESS = 4102;
     private static final int REQ_PICK_VK_DRIVER = 4103;
+    private static final int REQ_BACKUP_EXPORT = 4104;
+    private static final int REQ_BACKUP_IMPORT = 4105;
+
+    private static final String DISPLAY_PREFS_NAME = "outrun2_display_prefs";
+    private static final String TOUCH_PREFS_NAME = "outrun2_touch_layout";
+    private static final String KEY_ASPECT_MODE = "aspect_mode";
+    private static final String KEY_CUTOUT_SAFE = "cutout_safe_area";
+    private static final String KEY_CONSERVATIVE_MOBILE = "conservative_mobile_mode";
+    private static final String ASPECT_AUTO = "auto";
+    private static final String ASPECT_16_9 = "16_9";
+    private static final String ASPECT_ULTRAWIDE = "ultrawide";
+    private static final String CM_AUTO = "auto";
+    private static final String CM_FORCE_ON = "force_on";
+    private static final String CM_FORCE_OFF = "force_off";
+    private static final String CM_OVERRIDE_FILE = "conservative_mobile.txt";
+    private static final int BACKUP_MAX_ENTRIES = 256;
+    private static final long BACKUP_MAX_BYTES = 32L * 1024L * 1024L;
+
+    private boolean mAspectListenerAttached = false;
 
     private static volatile OutRunActivity sInstance;
     private TouchOverlay mTouchOverlay;
@@ -150,7 +181,10 @@ public class OutRunActivity extends SDLActivity {
             getWindow().getDecorView().setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         }
 
+        syncConservativeMobileFile();
         applyImmersiveMode();
+        attachAspectLayoutListener();
+        applyDisplaySettings();
         mTouchOverlay = TouchOverlay.attach(this);
         applyTouchOverlayIntent(getIntent());
     }
@@ -342,6 +376,18 @@ public class OutRunActivity extends SDLActivity {
         if (requestCode == REQ_PICK_VK_DRIVER) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 importCustomDriverZip(data.getData());
+            }
+            return;
+        }
+        if (requestCode == REQ_BACKUP_EXPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                exportBackupZip(data.getData());
+            }
+            return;
+        }
+        if (requestCode == REQ_BACKUP_IMPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                importBackupZip(data.getData());
             }
             return;
         }
@@ -1027,6 +1073,9 @@ public class OutRunActivity extends SDLActivity {
         sb.append("Driver: ").append(readActiveDriverLabel()).append('\n');
         File sentinel = new File(getFilesDir(), "gpu_driver_loading.sentinel");
         sb.append("Driver Crash-Guard Sentinel: ").append(sentinel.exists() ? "TRIPPED" : "OK").append('\n');
+        sb.append("Conservative Mobile: ").append(getConservativeMobileLabel()).append('\n');
+        sb.append("Display: ").append(getAspectModeLabel())
+                .append(" | Cutout Safe-Area: ").append(isCutoutSafeArea() ? "On" : "Off").append('\n');
         sb.append("All Files Access: ").append(hasAllFilesAccess() ? "Granted" : "Denied").append('\n');
 
         String padName = "";
@@ -1125,6 +1174,584 @@ public class OutRunActivity extends SDLActivity {
         });
     }
 
+    private SharedPreferences getDisplayPrefs() {
+        return getSharedPreferences(DISPLAY_PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    private String getAspectMode() {
+        String v = getDisplayPrefs().getString(KEY_ASPECT_MODE, ASPECT_AUTO);
+        if (ASPECT_16_9.equals(v) || ASPECT_ULTRAWIDE.equals(v)) return v;
+        return ASPECT_AUTO;
+    }
+
+    private String getAspectModeLabel() {
+        String v = getAspectMode();
+        if (ASPECT_16_9.equals(v)) return "16:9 Locked";
+        if (ASPECT_ULTRAWIDE.equals(v)) return "Full / Ultrawide";
+        return "Auto (Native)";
+    }
+
+    private boolean isCutoutSafeArea() {
+        return getDisplayPrefs().getBoolean(KEY_CUTOUT_SAFE, false);
+    }
+
+    private String getConservativeMobileMode() {
+        String v = getDisplayPrefs().getString(KEY_CONSERVATIVE_MOBILE, CM_AUTO);
+        if (CM_FORCE_ON.equals(v) || CM_FORCE_OFF.equals(v)) return v;
+        return CM_AUTO;
+    }
+
+    private String getConservativeMobileLabel() {
+        String v = getConservativeMobileMode();
+        if (CM_FORCE_ON.equals(v)) return "Force ON (Restart)";
+        if (CM_FORCE_OFF.equals(v)) return "Force OFF (Restart)";
+        return "Auto (GPU Vendor)";
+    }
+
+    private void syncConservativeMobileFile() {
+        File f = new File(getFilesDir(), CM_OVERRIDE_FILE);
+        String mode = getConservativeMobileMode();
+        if (CM_AUTO.equals(mode)) {
+            if (f.exists()) f.delete();
+            return;
+        }
+        try (FileOutputStream fos = new FileOutputStream(f, false)) {
+            fos.write((CM_FORCE_ON.equals(mode) ? "1\n" : "0\n").getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {}
+    }
+
+    private void attachAspectLayoutListener() {
+        if (mAspectListenerAttached || mLayout == null) return;
+        mAspectListenerAttached = true;
+        mLayout.setBackgroundColor(Color.BLACK);
+        mLayout.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                int w = right - left;
+                int h = bottom - top;
+                if (w > 0 && h > 0) {
+                    updateSurfaceAspect(w, h);
+                }
+            }
+        });
+    }
+
+    private void updateSurfaceAspect(int parentW, int parentH) {
+        if (mSurface == null || parentW <= 0 || parentH <= 0) return;
+        String mode = getAspectMode();
+        int targetW = RelativeLayout.LayoutParams.MATCH_PARENT;
+        int targetH = RelativeLayout.LayoutParams.MATCH_PARENT;
+        if (ASPECT_16_9.equals(mode)) {
+            if (parentW * 9L > parentH * 16L) {
+                targetH = parentH;
+                targetW = Math.round((parentH * 16f) / 9f);
+            } else {
+                targetW = parentW;
+                targetH = Math.round((parentW * 9f) / 16f);
+            }
+        }
+        android.view.ViewGroup.LayoutParams cur = mSurface.getLayoutParams();
+        if (cur instanceof RelativeLayout.LayoutParams && cur.width == targetW && cur.height == targetH) {
+            return;
+        }
+        RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(targetW, targetH);
+        lp.addRule(RelativeLayout.CENTER_IN_PARENT);
+        mSurface.setLayoutParams(lp);
+    }
+
+    private void applyDisplaySettings() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    WindowManager.LayoutParams wlp = getWindow().getAttributes();
+                    int wanted = isCutoutSafeArea()
+                            ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+                            : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    if (wlp.layoutInDisplayCutoutMode != wanted) {
+                        wlp.layoutInDisplayCutoutMode = wanted;
+                        getWindow().setAttributes(wlp);
+                    }
+                }
+                if (mLayout != null) {
+                    mLayout.setBackgroundColor(Color.BLACK);
+                    if (mLayout.getWidth() > 0 && mLayout.getHeight() > 0) {
+                        updateSurfaceAspect(mLayout.getWidth(), mLayout.getHeight());
+                    }
+                }
+            }
+        });
+    }
+
+    private void showToast(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (!isFinishing()) {
+                    Toast.makeText(OutRunActivity.this, msg, Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+    }
+
+    public void openDisplaySettingsDialog() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                final String[] items = {
+                    "Aspect Mode: " + getAspectModeLabel(),
+                    "Cutout Safe-Area: " + (isCutoutSafeArea() ? "On (Avoid Notch)" : "Off (Full Screen)"),
+                    "Conservative Vulkan Mode: " + getConservativeMobileLabel()
+                };
+                new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Display & Vulkan Debug")
+                        .setItems(items, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                if (which == 0) {
+                                    final String[] choices = {
+                                        "Auto (Device Native)",
+                                        "16:9 Locked (Pillarbox)",
+                                        "Full / Ultrawide"
+                                    };
+                                    final String[] vals = { ASPECT_AUTO, ASPECT_16_9, ASPECT_ULTRAWIDE };
+                                    new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                            .setTitle("Aspect Mode")
+                                            .setItems(choices, new DialogInterface.OnClickListener() {
+                                                @Override
+                                                public void onClick(DialogInterface d2, int idx) {
+                                                    getDisplayPrefs().edit().putString(KEY_ASPECT_MODE, vals[idx]).apply();
+                                                    applyDisplaySettings();
+                                                    showToast("Aspect: " + choices[idx] + " (restart to refresh 3D FOV)");
+                                                    openDisplaySettingsDialog();
+                                                }
+                                            })
+                                            .setNegativeButton("Cancel", null)
+                                            .show();
+                                } else if (which == 1) {
+                                    boolean next = !isCutoutSafeArea();
+                                    getDisplayPrefs().edit().putBoolean(KEY_CUTOUT_SAFE, next).apply();
+                                    applyDisplaySettings();
+                                    showToast("Cutout Safe-Area: " + (next ? "On" : "Off"));
+                                    openDisplaySettingsDialog();
+                                } else if (which == 2) {
+                                    final String[] choices = {
+                                        "Auto (GPU Vendor Default)",
+                                        "Force ON (Single-Threaded / Mali Debug)",
+                                        "Force OFF (Multi-Threaded Vulkan)"
+                                    };
+                                    final String[] vals = { CM_AUTO, CM_FORCE_ON, CM_FORCE_OFF };
+                                    new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                            .setTitle("Conservative-Mobile Vulkan Mode")
+                                            .setItems(choices, new DialogInterface.OnClickListener() {
+                                                @Override
+                                                public void onClick(DialogInterface d2, int idx) {
+                                                    getDisplayPrefs().edit().putString(KEY_CONSERVATIVE_MOBILE, vals[idx]).apply();
+                                                    syncConservativeMobileFile();
+                                                    showToast("Vulkan Mode: " + choices[idx] + " — restart app to apply");
+                                                    openDisplaySettingsDialog();
+                                                }
+                                            })
+                                            .setNegativeButton("Cancel", null)
+                                            .show();
+                                }
+                            }
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+            }
+        });
+    }
+
+    private File resolveConfigRootDir() {
+        if (!SDLActivity.mBrokenLibraries) {
+            try {
+                String ctrlPath = nativeGetControlsPath();
+                if (ctrlPath != null && !ctrlPath.isEmpty()) {
+                    File parent = new File(ctrlPath).getParentFile();
+                    if (parent != null) return parent;
+                }
+            } catch (Throwable ignored) {}
+        }
+        File extDir = getExternalFilesDir(null);
+        if (extDir != null) {
+            File gp = new File(extDir, "game_path.txt");
+            if (gp.isFile()) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(gp), StandardCharsets.UTF_8))) {
+                    String line = br.readLine();
+                    if (line != null && !line.trim().isEmpty()) {
+                        File d = new File(line.trim());
+                        if (d.isDirectory() && d.canWrite()) return d;
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        return extDir;
+    }
+
+    private static JSONObject prefsToJson(SharedPreferences prefs) throws Exception {
+        JSONObject root = new JSONObject();
+        Map<String, ?> all = prefs.getAll();
+        for (Map.Entry<String, ?> entry : all.entrySet()) {
+            Object v = entry.getValue();
+            JSONObject item = new JSONObject();
+            if (v instanceof Boolean) {
+                item.put("t", "b");
+                item.put("v", (Boolean) v);
+            } else if (v instanceof Integer) {
+                item.put("t", "i");
+                item.put("v", (Integer) v);
+            } else if (v instanceof Long) {
+                item.put("t", "l");
+                item.put("v", (Long) v);
+            } else if (v instanceof Float) {
+                item.put("t", "f");
+                item.put("v", ((Float) v).doubleValue());
+            } else if (v instanceof String) {
+                item.put("t", "s");
+                item.put("v", (String) v);
+            } else {
+                continue;
+            }
+            root.put(entry.getKey(), item);
+        }
+        return root;
+    }
+
+    private static void jsonToPrefs(JSONObject root, SharedPreferences prefs) {
+        SharedPreferences.Editor ed = prefs.edit();
+        ed.clear();
+        java.util.Iterator<String> it = root.keys();
+        while (it.hasNext()) {
+            String key = it.next();
+            JSONObject item = root.optJSONObject(key);
+            if (item == null) continue;
+            String t = item.optString("t", "");
+            if ("b".equals(t)) ed.putBoolean(key, item.optBoolean("v", false));
+            else if ("i".equals(t)) ed.putInt(key, item.optInt("v", 0));
+            else if ("l".equals(t)) ed.putLong(key, item.optLong("v", 0L));
+            else if ("f".equals(t)) ed.putFloat(key, (float) item.optDouble("v", 0.0));
+            else if ("s".equals(t)) ed.putString(key, item.optString("v", ""));
+        }
+        ed.apply();
+    }
+
+    private static void writeZipBytes(ZipOutputStream zos, String name, byte[] data) throws Exception {
+        ZipEntry ze = new ZipEntry(name);
+        zos.putNextEntry(ze);
+        zos.write(data);
+        zos.closeEntry();
+    }
+
+    private static void writeZipFile(ZipOutputStream zos, String entryName, File f) throws Exception {
+        ZipEntry ze = new ZipEntry(entryName);
+        zos.putNextEntry(ze);
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = fis.read(buf)) > 0) zos.write(buf, 0, n);
+        }
+        zos.closeEntry();
+    }
+
+    private void addSaveDirToZip(ZipOutputStream zos, File baseDir, File cur, List<String> added) throws Exception {
+        File[] children = cur.listFiles();
+        if (children == null) return;
+        String basePrefix = baseDir.getAbsolutePath();
+        for (File c : children) {
+            if (c.isDirectory()) {
+                addSaveDirToZip(zos, baseDir, c, added);
+            } else if (c.isFile()) {
+                String rel = c.getAbsolutePath().substring(basePrefix.length()).replace('\\', '/');
+                while (rel.startsWith("/")) rel = rel.substring(1);
+                String entryName = "SaveGame/" + rel;
+                writeZipFile(zos, entryName, c);
+                added.add(entryName);
+            }
+        }
+    }
+
+    public void openBackupDialog() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                File root = resolveConfigRootDir();
+                String loc = (root != null) ? root.getAbsolutePath() : "(unavailable)";
+                new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Backup / Restore (SAF ZIP)")
+                        .setMessage("Bundles options.ini, controls.ini, per-pad profiles, SaveGame/license files, touch layout, and display prefs into one portable ZIP.\n\nSource folder:\n" + loc)
+                        .setPositiveButton("Export Backup ZIP", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                try {
+                                    String stamp = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+                                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                    intent.setType("application/zip");
+                                    intent.putExtra(Intent.EXTRA_TITLE, "outrun2-backup-" + stamp + ".zip");
+                                    startActivityForResult(intent, REQ_BACKUP_EXPORT);
+                                } catch (Exception e) {
+                                    showInfoDialog("Export Unavailable", "Could not open save picker: " + e.getMessage());
+                                }
+                            }
+                        })
+                        .setNeutralButton("Restore Backup ZIP", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                try {
+                                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                    intent.setType("*/*");
+                                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
+                                    startActivityForResult(intent, REQ_BACKUP_IMPORT);
+                                } catch (Exception e) {
+                                    showInfoDialog("Import Unavailable", "Could not open file picker: " + e.getMessage());
+                                }
+                            }
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+            }
+        });
+    }
+
+    private void exportBackupZip(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File root = resolveConfigRootDir();
+                if (root == null) {
+                    showInfoDialog("Backup Failed", "Could not locate game config/save directory.");
+                    return;
+                }
+                List<String> added = new ArrayList<>();
+                try (OutputStream os = getContentResolver().openOutputStream(uri, "wt");
+                     ZipOutputStream zos = (os != null) ? new ZipOutputStream(os) : null) {
+                    if (zos == null) {
+                        showInfoDialog("Backup Failed", "Could not open destination file for writing.");
+                        return;
+                    }
+                    File options = new File(root, "options.ini");
+                    if (options.isFile()) {
+                        writeZipFile(zos, "options.ini", options);
+                        added.add("options.ini");
+                    }
+                    File controls = new File(root, "controls.ini");
+                    if (controls.isFile()) {
+                        writeZipFile(zos, "controls.ini", controls);
+                        added.add("controls.ini");
+                    }
+                    File[] siblings = root.listFiles();
+                    if (siblings != null) {
+                        for (File f : siblings) {
+                            String name = f.getName();
+                            if (f.isFile() && name.startsWith("controls_") && name.endsWith(".ini")) {
+                                writeZipFile(zos, name, f);
+                                added.add(name);
+                            }
+                        }
+                    }
+                    File saveDir = new File(root, "SaveGame");
+                    if (saveDir.isDirectory()) {
+                        addSaveDirToZip(zos, saveDir, saveDir, added);
+                    }
+                    SharedPreferences touchPrefs = getSharedPreferences(TOUCH_PREFS_NAME, Context.MODE_PRIVATE);
+                    byte[] touchJson = prefsToJson(touchPrefs).toString(2).getBytes(StandardCharsets.UTF_8);
+                    writeZipBytes(zos, "touch_layout.json", touchJson);
+                    added.add("touch_layout.json");
+
+                    byte[] dispJson = prefsToJson(getDisplayPrefs()).toString(2).getBytes(StandardCharsets.UTF_8);
+                    writeZipBytes(zos, "display_prefs.json", dispJson);
+                    added.add("display_prefs.json");
+
+                    String verName = "?";
+                    int verCode = 0;
+                    try {
+                        android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                        verName = pi.versionName != null ? pi.versionName : "?";
+                        verCode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                                ? (int) pi.getLongVersionCode() : pi.versionCode;
+                    } catch (Exception ignored) {}
+
+                    JSONObject manifest = new JSONObject();
+                    manifest.put("format", 1);
+                    manifest.put("app", getPackageName());
+                    manifest.put("versionName", verName);
+                    manifest.put("versionCode", verCode);
+                    manifest.put("createdAt", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(new Date()));
+                    manifest.put("entryCount", added.size());
+                    writeZipBytes(zos, "backup_manifest.json", manifest.toString(2).getBytes(StandardCharsets.UTF_8));
+                    zos.finish();
+                    showToast("Backup exported (" + added.size() + " items)");
+                    showInfoDialog("Backup Exported", "Saved " + added.size() + " config/save entries to ZIP.");
+                } catch (Exception e) {
+                    showInfoDialog("Backup Failed", e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    private static boolean isAllowedBackupEntry(String name) {
+        if (name == null || name.isEmpty()) return false;
+        if (name.startsWith("/") || name.contains("..") || name.contains("\\") || name.indexOf(':') >= 0) return false;
+        if ("backup_manifest.json".equals(name) || "options.ini".equals(name)
+                || "controls.ini".equals(name) || "touch_layout.json".equals(name)
+                || "display_prefs.json".equals(name)) {
+            return true;
+        }
+        if (name.startsWith("controls_") && name.endsWith(".ini") && !name.contains("/")) {
+            return true;
+        }
+        if (name.startsWith("SaveGame/") && name.length() > "SaveGame/".length()) {
+            return true;
+        }
+        return false;
+    }
+
+    private void importBackupZip(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File root = resolveConfigRootDir();
+                if (root == null) {
+                    showInfoDialog("Restore Failed", "Could not locate game config/save directory.");
+                    return;
+                }
+                java.util.LinkedHashMap<String, byte[]> staged = new java.util.LinkedHashMap<>();
+                long totalBytes = 0;
+                int entryCount = 0;
+                try (InputStream is = getContentResolver().openInputStream(uri);
+                     ZipInputStream zis = (is != null) ? new ZipInputStream(is) : null) {
+                    if (zis == null) {
+                        showInfoDialog("Restore Failed", "Could not open selected backup ZIP.");
+                        return;
+                    }
+                    byte[] buf = new byte[16384];
+                    ZipEntry entry;
+                    while ((entry = zis.getNextEntry()) != null) {
+                        if (entry.isDirectory()) {
+                            zis.closeEntry();
+                            continue;
+                        }
+                        if (++entryCount > BACKUP_MAX_ENTRIES) {
+                            showInfoDialog("Invalid Backup", "Backup ZIP contains too many entries (max " + BACKUP_MAX_ENTRIES + ").");
+                            return;
+                        }
+                        String name = entry.getName().replace('\\', '/');
+                        if (!isAllowedBackupEntry(name)) {
+                            showInfoDialog("Invalid Backup", "Rejected unexpected or unsafe ZIP entry:\n" + name);
+                            return;
+                        }
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        int n;
+                        while ((n = zis.read(buf)) > 0) {
+                            totalBytes += n;
+                            if (totalBytes > BACKUP_MAX_BYTES) {
+                                showInfoDialog("Invalid Backup", "Backup ZIP exceeds max size limit (32 MB).");
+                                return;
+                            }
+                            baos.write(buf, 0, n);
+                        }
+                        staged.put(name, baos.toByteArray());
+                        zis.closeEntry();
+                    }
+                } catch (Exception e) {
+                    showInfoDialog("Restore Failed", e.getClass().getSimpleName() + ": " + e.getMessage());
+                    return;
+                }
+
+                if (staged.isEmpty()) {
+                    showInfoDialog("Invalid Backup", "Selected ZIP contains no recognized OutRun 2006 backup files.");
+                    return;
+                }
+
+                byte[] manifestBytes = staged.get("backup_manifest.json");
+                if (manifestBytes != null) {
+                    try {
+                        JSONObject manifest = new JSONObject(new String(manifestBytes, StandardCharsets.UTF_8));
+                        if (manifest.optInt("format", -1) != 1 || !getPackageName().equals(manifest.optString("app", ""))) {
+                            showInfoDialog("Invalid Backup", "Backup manifest does not match OutRun 2006 Android (format 1).");
+                            return;
+                        }
+                    } catch (Exception e) {
+                        showInfoDialog("Invalid Backup", "Malformed backup_manifest.json.");
+                        return;
+                    }
+                }
+
+                int restoredFiles = 0;
+                int restoredSaves = 0;
+                boolean restoredTouch = false;
+                boolean restoredDisplay = false;
+                boolean restoredControls = false;
+                try {
+                    String rootCanon = root.getCanonicalPath();
+                    for (Map.Entry<String, byte[]> e : staged.entrySet()) {
+                        String name = e.getKey();
+                        byte[] data = e.getValue();
+                        if ("backup_manifest.json".equals(name)) continue;
+                        if ("touch_layout.json".equals(name)) {
+                            JSONObject j = new JSONObject(new String(data, StandardCharsets.UTF_8));
+                            jsonToPrefs(j, getSharedPreferences(TOUCH_PREFS_NAME, Context.MODE_PRIVATE));
+                            restoredTouch = true;
+                            continue;
+                        }
+                        if ("display_prefs.json".equals(name)) {
+                            JSONObject j = new JSONObject(new String(data, StandardCharsets.UTF_8));
+                            jsonToPrefs(j, getDisplayPrefs());
+                            syncConservativeMobileFile();
+                            restoredDisplay = true;
+                            continue;
+                        }
+                        File dst = new File(root, name);
+                        String dstCanon = dst.getCanonicalPath();
+                        if (!dstCanon.startsWith(rootCanon + File.separator)) {
+                            showInfoDialog("Invalid Backup", "Path escape detected for: " + name);
+                            return;
+                        }
+                        File parent = dst.getParentFile();
+                        if (parent != null && !parent.exists()) parent.mkdirs();
+                        File tmp = new File(dst.getAbsolutePath() + ".tmp");
+                        try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                            fos.write(data);
+                        }
+                        if (dst.exists()) dst.delete();
+                        if (!tmp.renameTo(dst)) {
+                            try (FileOutputStream fos = new FileOutputStream(dst, false)) {
+                                fos.write(data);
+                            }
+                            tmp.delete();
+                        }
+                        ++restoredFiles;
+                        if (name.startsWith("SaveGame/")) ++restoredSaves;
+                        if (name.startsWith("controls")) restoredControls = true;
+                    }
+                    if (restoredControls && !SDLActivity.mBrokenLibraries) {
+                        try { nativeReloadControls(); } catch (Throwable ignored) {}
+                    }
+                    if (restoredTouch && mTouchOverlay != null) {
+                        mTouchOverlay.reloadPrefsFromDisk();
+                    }
+                    if (restoredDisplay) {
+                        applyDisplaySettings();
+                    }
+                    String summary = "Restored " + restoredFiles + " file(s) (" + restoredSaves + " save file(s))"
+                            + (restoredTouch ? ", touch layout" : "")
+                            + (restoredDisplay ? ", display prefs" : "")
+                            + ".\n\nRestart the app for options.ini, SaveGame, or Vulkan mode changes to fully reload.";
+                    showToast("Backup restored (" + restoredFiles + " files)");
+                    showInfoDialog("Backup Restored", summary);
+                } catch (Exception e) {
+                    showInfoDialog("Restore Failed", e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
     public void openCustomDriverDialog() {
         runOnUiThread(new Runnable() {
             @Override
@@ -1182,6 +1809,7 @@ public class OutRunActivity extends SDLActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyImmersiveMode();
+            applyDisplaySettings();
         }
     }
 

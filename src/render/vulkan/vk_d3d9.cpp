@@ -83,10 +83,14 @@ VulkanD3D9Device::VulkanD3D9Device(Context& context,unsigned w,unsigned h,bool f
     {
         VkPhysicalDeviceProperties gpu_props{};
         vkGetPhysicalDeviceProperties(context_.physical(),&gpu_props);
-        const bool conservative_gpu=gpu_props.vendorID==0x13B5u||gpu_props.vendorID==0x1010u||gpu_props.vendorID==0x144Du;
+        bool conservative_gpu=gpu_props.vendorID==0x13B5u||gpu_props.vendorID==0x1010u||gpu_props.vendorID==0x144Du;
+        if(const char* ov=std::getenv("OR2_CONSERVATIVE_MOBILE")){
+            if(ov[0]=='1')conservative_gpu=true;
+            else if(ov[0]=='0')conservative_gpu=false;
+        }
         if(conservative_gpu&&!OR2_ENV_ON("OR2_MALI_WARMUP")&&!OR2_ENV_ON("OR2_MOBILE_WARMUP")){
             catalogue_budgeted=true;
-            std::fprintf(stdout,"[vk-d3d9] Non-Adreno mobile GPU (vendor=0x%04x): deferring draw-catalogue warmup to on-demand pipelines (uscaled=%d)\n",gpu_props.vendorID,int(uscaled_supported_));
+            std::fprintf(stdout,"[vk-d3d9] Conservative mobile Vulkan mode (vendor=0x%04x): deferring draw-catalogue warmup to on-demand pipelines (uscaled=%d)\n",gpu_props.vendorID,int(uscaled_supported_));
         }
     }
 #endif

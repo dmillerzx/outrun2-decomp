@@ -192,6 +192,17 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         refreshVisibility();
     }
 
+    /** Reloads saved touch-layout SharedPreferences (e.g., after SAF ZIP restore). */
+    void reloadPrefsFromDisk() {
+        mHandler.post(new Runnable() {
+            @Override public void run() {
+                loadPrefs();
+                applyAllControlLayouts();
+                applyAllOpacities();
+            }
+        });
+    }
+
     /** Queues entering Edit Mode after any pending visibility refresh on the main handler. */
     void postEnterEditMode() {
         mHandler.post(new Runnable() {
@@ -1123,6 +1134,39 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         });
         card.addView(drvBtn, dpLp);
 
+        // Display (Aspect / Cutout / Vulkan mode) & Full Save+Config SAF ZIP Backup row
+        LinearLayout utilRow = new LinearLayout(mActivity);
+        utilRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView dispBtn = pill("Display", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
+        TextView backupBtn = pill("Backup / ZIP", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
+        dispBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        backupBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams uLp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        LinearLayout.LayoutParams uLp2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        uLp2.leftMargin = dp(8);
+        utilRow.addView(dispBtn, uLp1);
+        utilRow.addView(backupBtn, uLp2);
+        LinearLayout.LayoutParams urLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        urLp.bottomMargin = dp(8);
+        card.addView(utilRow, urLp);
+        dispBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                hideQuit();
+                if (mActivity instanceof OutRunActivity) {
+                    ((OutRunActivity) mActivity).openDisplaySettingsDialog();
+                }
+            }
+        });
+        backupBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                hideQuit();
+                if (mActivity instanceof OutRunActivity) {
+                    ((OutRunActivity) mActivity).openBackupDialog();
+                }
+            }
+        });
+
         // Diagnostics & Share Log row
         LinearLayout diagRow = new LinearLayout(mActivity);
         diagRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1174,8 +1218,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
             @Override public void onClick(View view) { hideQuit(); }
         });
 
-        mQuitItems = new TextView[] { mQuitEditBtn, ctrlBtn, drvBtn, diagBtn, logBtn, no, yes };
-        mQuitDefaultIdx = 5; // Resume
+        mQuitItems = new TextView[] { mQuitEditBtn, ctrlBtn, drvBtn, dispBtn, backupBtn, diagBtn, logBtn, no, yes };
+        mQuitDefaultIdx = 7; // Resume
 
         mQuitLayer.addView(card, new FrameLayout.LayoutParams(dp(300),
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
@@ -1197,8 +1241,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
     }
 
     private TextView[] mQuitItems;
-    private int mQuitFocusIdx = 5;
-    private int mQuitDefaultIdx = 5;
+    private int mQuitFocusIdx = 7;
+    private int mQuitDefaultIdx = 7;
 
     private void updateQuitFocusHighlight() {
         if (mQuitItems == null) return;
@@ -1220,20 +1264,25 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
     void moveQuitFocus(int delta) {
         if (mQuitItems == null || mQuitItems.length == 0) return;
         int cur = mQuitFocusIdx;
-        // Skip paired horizontal items cleanly: 0=EditTouch, 1=EditCtrl, 2=Driver, 3/4=Diag/Log, 5/6=Resume/Quit
+        // Rows: [0] EditTouch, [1] EditCtrl, [2] Driver, [3,4] Display/Backup, [5,6] Diag/Log, [7,8] Resume/Quit
         if (delta > 0) {
-            if (cur == 3 || cur == 4) cur = 5;
-            else if (cur == 5 || cur == 6) cur = 0;
-            else cur = cur + 1;
+            if (cur == 0) cur = 1;
+            else if (cur == 1) cur = 2;
+            else if (cur == 2) cur = 3;
+            else if (cur == 3 || cur == 4) cur = 5;
+            else if (cur == 5 || cur == 6) cur = 7;
+            else cur = 0;
         } else {
-            if (cur == 3 || cur == 4) cur = 2;
+            if (cur == 0) cur = 7;
+            else if (cur == 1) cur = 0;
+            else if (cur == 2) cur = 1;
+            else if (cur == 3 || cur == 4) cur = 2;
             else if (cur == 5 || cur == 6) cur = 3;
-            else if (cur == 0) cur = 5;
-            else cur = cur - 1;
+            else cur = 5;
         }
         // Skip hidden Edit Touch Layout when touch overlay is hidden
         if (cur == 0 && (mQuitEditBtn == null || mQuitEditBtn.getVisibility() != View.VISIBLE)) {
-            cur = delta > 0 ? 1 : 5;
+            cur = delta > 0 ? 1 : 7;
         }
         mQuitFocusIdx = Math.max(0, Math.min(mQuitItems.length - 1, cur));
         updateQuitFocusHighlight();
@@ -1245,6 +1294,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         else if (mQuitFocusIdx == 4 && delta < 0) mQuitFocusIdx = 3;
         else if (mQuitFocusIdx == 5 && delta > 0) mQuitFocusIdx = 6;
         else if (mQuitFocusIdx == 6 && delta < 0) mQuitFocusIdx = 5;
+        else if (mQuitFocusIdx == 7 && delta > 0) mQuitFocusIdx = 8;
+        else if (mQuitFocusIdx == 8 && delta < 0) mQuitFocusIdx = 7;
         updateQuitFocusHighlight();
     }
 

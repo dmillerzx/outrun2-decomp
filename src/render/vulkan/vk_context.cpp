@@ -87,6 +87,10 @@ static bool is_arm_mali(const VkPhysicalDeviceProperties& props) {
     return props.vendorID == 0x13B5u;
 }
 static bool is_conservative_mobile_gpu(const VkPhysicalDeviceProperties& props) {
+    if (const char* ov = std::getenv("OR2_CONSERVATIVE_MOBILE")) {
+        if (ov[0] == '1') return true;
+        if (ov[0] == '0') return false;
+    }
     // ARM Mali (0x13B5), Imagination PowerVR (0x1010), Samsung Xclipse (0x144D)
     return props.vendorID == 0x13B5u || props.vendorID == 0x1010u || props.vendorID == 0x144Du;
 }
@@ -95,7 +99,7 @@ static const char* conservative_mobile_gpu_name(const VkPhysicalDeviceProperties
     case 0x13B5u: return "ARM Mali";
     case 0x1010u: return "Imagination PowerVR";
     case 0x144Du: return "Samsung Xclipse";
-    default: return "Non-Adreno mobile";
+    default: return "Forced conservative mobile";
     }
 }
 static std::mutex& mali_cache_mutex() {

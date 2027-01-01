@@ -886,6 +886,23 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 LOGI("OR2_HEART_DEBUG=1 enabled via debug.or2.heart");
             }
         }
+        // Apply optional in-app Conservative-Mobile / Mali debug override (from Power Menu -> Display / Diagnostics)
+        {
+            const std::string cm_path = vk_cache_dir + "/conservative_mobile.txt";
+            if (std::FILE* cf = std::fopen(cm_path.c_str(), "rb")) {
+                char cm_buf[16] = {};
+                if (std::fgets(cm_buf, sizeof(cm_buf), cf)) {
+                    if (cm_buf[0] == '1') {
+                        setenv("OR2_CONSERVATIVE_MOBILE", "1", 1);
+                        LOGI("[vk-init] OR2_CONSERVATIVE_MOBILE=1 (in-app override)");
+                    } else if (cm_buf[0] == '0') {
+                        setenv("OR2_CONSERVATIVE_MOBILE", "0", 1);
+                        LOGI("[vk-init] OR2_CONSERVATIVE_MOBILE=0 (in-app override)");
+                    }
+                }
+                std::fclose(cf);
+            }
+        }
         LOGI("Vulkan pipeline cache path: %s", vk_cache_path.c_str());
 
         // Configure optional AdrenoTools custom Vulkan driver (Turnip / PanVK) with crash-guard auto-fallback.
