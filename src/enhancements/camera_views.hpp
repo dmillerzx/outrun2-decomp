@@ -35,6 +35,7 @@
 
 namespace outrun::enhancements {
 enum class ExtraView : std::uint8_t { None, Far, High, Tv, Custom };
+enum class DynamicCameraMode : std::uint8_t { Off, Subtle, Arcade };
 struct CustomView { float height{1.75f},distance{5.5f},pitch{4.0f},fov{80.0f}; };   // defaults: the user's Switch setting (2026-12-01)
 // The CUSTOM VIEW steps (values in options.ini; the SETTINGS rows step through them).
 constexpr float CustomHeightMin=0.5f,CustomHeightMax=8.0f,CustomHeightStep=0.25f;
@@ -67,6 +68,10 @@ struct CameraViewsState {
     std::array<float,16> lock_matrix{};
     std::array<float,16> lock_eye_inverse{};  // the ideal eye in the car (rel's inverse): lock_matrix = it x the view's world
     float lock_weight{};
+    // Opt-in dynamic speed-based camera (Off by default): speed-scaled FOV widen + subtle corner lean/lag.
+    DynamicCameraMode dynamic_mode{DynamicCameraMode::Off};
+    float dyn_speed{};
+    float dyn_lean{};
 };
 inline CameraViewsState g_camera_views;
 constexpr std::int8_t FarView=4,HighView=3,CustomBaseView=4;
@@ -90,6 +95,7 @@ inline ExtraView next_extra_view(ExtraView from){
 }
 inline void camera_views_reset(){
     auto& s=g_camera_views;s.extra=ExtraView::None;s.anchored=false;s.moving=false;s.show_custom=false;
+    s.dyn_speed=0.f;s.dyn_lean=0.f;
     // custom_view_start: the race goes on in CUSTOM VIEW once the start camera hands over (the step's show_custom).
     if(s.start_custom&&s.custom_on){s.extra=ExtraView::Custom;s.show_custom=true;}
 }
@@ -201,6 +207,64 @@ inline void camera_views_orbit(driving::Bytes c,driving::Bytes car){
         c.putf(o,x+vx*cs+wx*sn+ux*d*(1.f-cs));c.putf(o+4,y+vy*cs+wy*sn+uy*d*(1.f-cs));c.putf(o+8,z+vz*cs+wz*sn+uz*d*(1.f-cs));
     };
     spin(0xf8);spin(0x104);
+}
+// Opt-in dynamic speed-based camera (dynamic_camera=off|subtle|arcade, default off):
+// Modulates active driving camera only (race_camera_race_4858d0), widening FOV smoothly with speed,
+// adding subtle corner/drift roll lean, and gently pulling chase views back/sideways under load.
+// Caller preserves and restores c.u32(0xac) after camera_project_484bd0 so view-change blends never compound.
+inline void camera_views_dynamic(driving::Bytes c,driving::Bytes car,std::int8_t view){
+    auto& s=g_camera_views;
+    if(s.dynamic_mode==DynamicCameraMode::Off||s.editing||s.extra==ExtraView::Tv||!camera_views_free(c)||
+       view<0||view>4||car.size()<0x200||c.size()<0x3b4){
+        s.dyn_speed=0.f;s.dyn_lean=0.f;return;
+    }
+    const float raw_speed=car.f32(0x1c4);
+    const float raw_lat=car.f32(0x1d0);
+    const float slip_rad=float(car.i16(0x162))*9.58738019107841e-05f;
+    if(!std::isfinite(raw_speed)||!std::isfinite(raw_lat)||!std::isfinite(slip_rad))return;
+    const float speed=std::clamp(raw_speed,0.f,1.25f);
+    const float speed_t=std::clamp((speed-0.15f)/0.85f,0.f,1.f);
+    const float corner_raw=std::clamp(std::sin(slip_rad)*1.6f+std::clamp(raw_lat*22.f,-0.5f,0.5f),-1.f,1.f)*
+                           std::clamp(speed*1.5f,0.f,1.f);
+    s.dyn_speed+=(speed_t-s.dyn_speed)*0.10f;
+    s.dyn_lean+=(corner_raw-s.dyn_lean)*0.10f;
+    if(!std::isfinite(s.dyn_speed))s.dyn_speed=0.f;
+    if(!std::isfinite(s.dyn_lean))s.dyn_lean=0.f;
+
+    const bool arcade=(s.dynamic_mode==DynamicCameraMode::Arcade);
+    const float max_fov_add=arcade?0.2443461f:0.12217305f;    // +14 deg (Arcade) / +7 deg (Subtle)
+    const float max_roll=arcade?0.08726646f:0.04363323f;      // +-5 deg (Arcade) / +-2.5 deg (Subtle)
+    const float max_lag=arcade?0.60f:0.30f;                   // chase pull-back metres
+    const float max_swing=arcade?0.40f:0.20f;                 // chase lateral swing metres
+
+    // Widen base FOV (+AC), strictly clamped to [30 deg, 110 deg].
+    const float base_fov=c.f32(0xac);
+    if(std::isfinite(base_fov)&&base_fov>0.2f&&base_fov<2.5f){
+        const float next_fov=std::clamp(base_fov+s.dyn_speed*max_fov_add,0.5235988f,1.9198622f);
+        c.putf(0xac,next_fov);
+    }
+    // Subtle corner roll (+130), halved on cockpit/bumper views.
+    const float base_roll=c.f32(0x130);
+    if(std::isfinite(base_roll)){
+        const float roll_scale=(view<=1)?0.5f:1.f;
+        const float next_roll=std::clamp(base_roll+s.dyn_lean*max_roll*roll_scale,-0.35f,0.35f);
+        c.putf(0x130,next_roll);
+    }
+    // Chase views only (view >= 2): horizontal pull-back lag & lateral corner offset (never lowers eye.y).
+    if(view>=2&&s.orbit_tx==0.f&&s.orbit_ty==0.f){
+        const float ex=c.f32(0xf8),ez=c.f32(0x100),tx=c.f32(0x104),tz=c.f32(0x10c);
+        const float bx=ex-tx,bz=ez-tz;
+        const float len=std::hypot(bx,bz);
+        if(std::isfinite(len)&&len>0.25f){
+            const float nx=bx/len,nz=bz/len;         // horizontal back unit vector
+            const float rx=nz,rz=-nx;                // horizontal right unit vector
+            const float lag=s.dyn_speed*max_lag;
+            const float swing=s.dyn_lean*max_swing;
+            const float nex=ex+nx*lag+rx*swing;
+            const float nez=ez+nz*lag+rz*swing;
+            if(std::isfinite(nex)&&std::isfinite(nez)){c.putf(0xf8,nex);c.putf(0x100,nez);}
+        }
+    }
 }
 // The cockpit head turn's cabin lock (r4dius 2026-10-21: at 45 degrees the cabin moved every way).
 // The in-car eye follows the camera's own car matrix (+2C0: 483110's eased yaw, its swing), its roll

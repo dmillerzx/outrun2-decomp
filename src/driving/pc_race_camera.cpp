@@ -343,6 +343,8 @@ void race_camera_race_4858d0(Bytes c,PcMatrixStack& s,PcCameraDevice& d,const Pc
     if(view!=game_view)c.put8(0x34a,std::uint8_t(game_view));
     enhancements::camera_views_tv(c,car,in.ground_43eb60);                      // Port: the TV view
     enhancements::camera_views_orbit(c,car);                                    // Port: the right-stick look (camera_views.hpp)
+    const std::uint32_t saved_base_fov=c.u32(0xac);
+    enhancements::camera_views_dynamic(c,car,std::int8_t(view));                // Port: opt-in dynamic speed camera
     // Port diagnostic: OR2_CAM_TRACE, the eye / target relative to the car, the view and the blend count.
     if(static const bool trace=std::getenv("OR2_CAM_TRACE")!=nullptr;trace)
         std::fprintf(stderr,"[cam] view %d blend %d eye %.3f %.3f %.3f target %.3f %.3f %.3f fov %.4f yaw %.4f\n",c.i8(0x34a),c.i16(0x33c),
@@ -380,6 +382,7 @@ void race_camera_race_4858d0(Bytes c,PcMatrixStack& s,PcCameraDevice& d,const Pc
     }
     race_camera_angles_484df0(c);
     camera_project_484bd0(c,s,d,screen,blend);
+    c.put32(0xac,saved_base_fov);                                               // keep base FOV clean for view-change blends
     // Port: the cockpit head turn's cabin lock (camera_views.hpp), from the view this frame ran.
     enhancements::camera_views_cockpit_lock(c,car,in.live_818fe8.sub(std::size_t(std::int64_t(view)*0x34),0x34).f32(0x2c));
 }

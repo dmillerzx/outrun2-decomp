@@ -6,6 +6,10 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -14,13 +18,21 @@ import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Display;
 import android.view.KeyEvent;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -73,6 +85,19 @@ public class OutRunActivity extends SDLActivity {
     private static volatile OutRunActivity sInstance;
     private TouchOverlay mTouchOverlay;
     private WifiManager.MulticastLock mMulticastLock;
+    private boolean mSelectPressed = false;
+    private boolean mSelectChordUsed = false;
+
+    // Opt-in handheld gyro steering (default OFF; zero SensorManager overhead when disabled).
+    private boolean mIsResumed = false;
+    private volatile boolean mGyroEnabled = false;
+    private volatile int mGyroDeadzoneDeg = 5;
+    private volatile int mGyroSensitivity = 50;
+    private SensorManager mSensorManager = null;
+    private SensorEventListener mGyroListener = null;
+    private float mAccelX = 0f, mAccelY = 0f, mAccelZ = 9.81f;
+    private boolean mAccelPrimed = false;
+    private float mGyroSmoothed = 0f;
 
     /** Pushes the onscreen-controls PadButton mask to native (see android/source/main.cpp). */
     public static native void nativeSetTouch(long mask);
@@ -84,6 +109,15 @@ public class OutRunActivity extends SDLActivity {
     public static native String nativeGetControlsPath();
     public static native String nativeGetActivePadName();
     public static native void nativeReloadControls();
+
+    /** Wave 3 gameplay & feel JNI bindings (radio skip, dynamic camera, per-event haptics, opt-in gyro). */
+    public static native void nativeRadioSkip(int delta);
+    public static native void nativeSetGyroSteer(float steer);
+    public static native int[] nativeGetWave3Config();
+    public static native void nativeSetDynamicCamera(int mode);
+    public static native void nativeSetHaptics(boolean masterOn, int masterPct,
+                                               int gearPct, int driftPct, int impactPct, int surfacePct);
+    public static native void nativeSetGyroConfig(boolean enabled, int deadzoneDeg, int sensitivity);
 
     /** Streams a chunk of an in-app HD pack HTTP GET response back to native pack_http.cpp. */
     public static native boolean nativeHttpChunk(long nativeCtx, byte[] data, int len, long total);
@@ -251,9 +285,20 @@ public class OutRunActivity extends SDLActivity {
                 if (down) o.showQuit();
                 return true;
             }
-            if (k == KeyEvent.KEYCODE_BUTTON_SELECT && e.getAction() == KeyEvent.ACTION_DOWN
-                    && e.getRepeatCount() == 1) {
-                o.showQuit();
+            if (k == KeyEvent.KEYCODE_BUTTON_SELECT) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (e.getRepeatCount() == 0) {
+                        mSelectPressed = true;
+                        mSelectChordUsed = false;
+                    } else if (e.getRepeatCount() == 1 && !mSelectChordUsed) {
+                        o.showQuit();
+                    }
+                } else if (e.getAction() == KeyEvent.ACTION_UP) {
+                    mSelectPressed = false;
+                    mSelectChordUsed = false;
+                }
+            } else if (mSelectPressed && (k == KeyEvent.KEYCODE_BUTTON_L1 || k == KeyEvent.KEYCODE_BUTTON_R1)) {
+                mSelectChordUsed = true;
             }
         }
         return super.dispatchKeyEvent(e);
@@ -311,6 +356,8 @@ public class OutRunActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        mIsResumed = false;
+        stopGyroSensor();
         releaseMulticastLock();
         if (!SDLActivity.mBrokenLibraries) {
             nativeOnActivityPaused(true);
@@ -321,10 +368,12 @@ public class OutRunActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        mIsResumed = true;
         acquireMulticastLock();
         if (!SDLActivity.mBrokenLibraries) {
             nativeOnActivityPaused(false);
         }
+        startGyroSensorIfNeeded();
         if (mTouchOverlay != null) {
             mTouchOverlay.refreshVisibility();
         }
@@ -336,6 +385,8 @@ public class OutRunActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        mIsResumed = false;
+        stopGyroSensor();
         releaseMulticastLock();
         mMulticastLock = null;
         if (mTouchOverlay != null) {
@@ -1750,6 +1801,413 @@ public class OutRunActivity extends SDLActivity {
                 }
             }
         }).start();
+    }
+
+    public static void showNowPlayingToast(final String label) {
+        final OutRunActivity activity = sInstance;
+        if (activity == null || activity.isFinishing() || label == null || label.isEmpty()) return;
+        final TouchOverlay o = activity.mTouchOverlay;
+        if (o != null) {
+            o.showNowPlayingToast(label);
+        }
+    }
+
+    public static void syncGyroFromOptions(final boolean enabled, final int deadzoneDeg, final int sensitivity) {
+        final OutRunActivity activity = sInstance;
+        if (activity == null || activity.isFinishing()) return;
+        activity.mGyroEnabled = enabled;
+        activity.mGyroDeadzoneDeg = Math.max(0, Math.min(20, deadzoneDeg));
+        activity.mGyroSensitivity = Math.max(10, Math.min(100, sensitivity));
+        activity.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (activity.mGyroEnabled) {
+                    activity.startGyroSensorIfNeeded();
+                } else {
+                    activity.stopGyroSensor();
+                }
+            }
+        });
+    }
+
+    private int getDisplayRotation() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && getDisplay() != null) {
+                return getDisplay().getRotation();
+            }
+            WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                Display d = wm.getDefaultDisplay();
+                if (d != null) return d.getRotation();
+            }
+        } catch (Exception ignored) {
+        }
+        return Surface.ROTATION_90;
+    }
+
+    private void startGyroSensorIfNeeded() {
+        if (!mGyroEnabled || !mIsResumed || mGyroListener != null) return;
+        try {
+            if (mSensorManager == null) {
+                mSensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+            }
+            if (mSensorManager == null) return;
+            Sensor sensor = mSensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
+            final boolean useGravity = (sensor != null);
+            if (sensor == null) {
+                sensor = mSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            }
+            if (sensor == null) return;
+            mAccelPrimed = false;
+            mGyroSmoothed = 0f;
+            SensorEventListener listener = new SensorEventListener() {
+                @Override public void onSensorChanged(SensorEvent ev) {
+                    if (!mGyroEnabled || ev == null || ev.values == null || ev.values.length < 3) return;
+                    float gx, gy, gz;
+                    if (useGravity) {
+                        gx = ev.values[0];
+                        gy = ev.values[1];
+                        gz = ev.values[2];
+                    } else {
+                        if (!mAccelPrimed) {
+                            mAccelX = ev.values[0];
+                            mAccelY = ev.values[1];
+                            mAccelZ = ev.values[2];
+                            mAccelPrimed = true;
+                        } else {
+                            final float a = 0.80f;
+                            mAccelX = a * mAccelX + (1f - a) * ev.values[0];
+                            mAccelY = a * mAccelY + (1f - a) * ev.values[1];
+                            mAccelZ = a * mAccelZ + (1f - a) * ev.values[2];
+                        }
+                        gx = mAccelX;
+                        gy = mAccelY;
+                        gz = mAccelZ;
+                    }
+                    float sx, sy;
+                    switch (getDisplayRotation()) {
+                        case Surface.ROTATION_0:
+                            sx = gx; sy = gy; break;
+                        case Surface.ROTATION_180:
+                            sx = -gx; sy = -gy; break;
+                        case Surface.ROTATION_270:
+                            sx = gy; sy = -gx; break;
+                        case Surface.ROTATION_90:
+                        default:
+                            sx = -gy; sy = gx; break;
+                    }
+                    double tiltDeg = Math.toDegrees(Math.atan2(-sx, Math.max(2.0, Math.hypot(sy, gz))));
+                    double absTilt = Math.abs(tiltDeg);
+                    double dz = mGyroDeadzoneDeg;
+                    double maxTilt = 60.0 - (mGyroSensitivity - 10.0) * (42.0 / 90.0);
+                    float target = 0f;
+                    if (absTilt > dz) {
+                        double norm = Math.min(1.0, (absTilt - dz) / Math.max(5.0, maxTilt - dz));
+                        target = (float) (tiltDeg >= 0.0 ? norm : -norm);
+                    }
+                    mGyroSmoothed += (target - mGyroSmoothed) * 0.35f;
+                    if (Math.abs(mGyroSmoothed) < 0.002f && target == 0f) {
+                        mGyroSmoothed = 0f;
+                    }
+                    if (!SDLActivity.mBrokenLibraries) {
+                        try { nativeSetGyroSteer(mGyroSmoothed); } catch (Throwable ignored) {}
+                    }
+                }
+                @Override public void onAccuracyChanged(Sensor s, int accuracy) {}
+            };
+            if (mSensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)) {
+                mGyroListener = listener;
+                Log.i("OutRun2006-Android", "Gyro steering sensor registered (" + sensor.getName() + ")");
+            }
+        } catch (Exception e) {
+            Log.w("OutRun2006-Android", "Could not start gyro sensor: " + e.getMessage());
+        }
+    }
+
+    private void stopGyroSensor() {
+        if (mSensorManager != null && mGyroListener != null) {
+            try {
+                mSensorManager.unregisterListener(mGyroListener);
+                Log.i("OutRun2006-Android", "Gyro steering sensor unregistered");
+            } catch (Exception ignored) {
+            }
+        }
+        mGyroListener = null;
+        mAccelPrimed = false;
+        mGyroSmoothed = 0f;
+        if (!SDLActivity.mBrokenLibraries) {
+            try { nativeSetGyroSteer(0f); } catch (Throwable ignored) {}
+        }
+    }
+
+    private int dpPx(float dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
+    }
+
+    private int[] readWave3ConfigSafe() {
+        int[] def = new int[] { 0, 1, 100, 100, 100, 100, 100, 0, 5, 50 };
+        if (SDLActivity.mBrokenLibraries) return def;
+        try {
+            int[] cfg = nativeGetWave3Config();
+            if (cfg != null && cfg.length >= 10) return cfg;
+        } catch (Throwable ignored) {}
+        return def;
+    }
+
+    public void openGameplayFeelDialog() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (isFinishing()) return;
+                final int[] cfg = readWave3ConfigSafe();
+                final String[] camLabels = { "Off (Stock)", "Subtle", "Arcade" };
+                final String camText = camLabels[Math.max(0, Math.min(2, cfg[0]))];
+                final String hapText = (cfg[1] == 0)
+                        ? "Off"
+                        : ("On (" + cfg[2] + "% | G:" + cfg[3] + " D:" + cfg[4] + " I:" + cfg[5] + " R:" + cfg[6] + ")");
+                final String gyroText = (cfg[7] == 0)
+                        ? "Off (Zero Overhead)"
+                        : ("On (DZ " + cfg[8] + "\u00B0, Sens " + cfg[9] + ")");
+
+                String[] items = new String[] {
+                    "Radio: Next Track  [Select+R1 / L3+R3 / D-Pad Up]",
+                    "Radio: Previous Track  [Select+L1 / D-Pad Down]",
+                    "Dynamic Speed Camera: " + camText,
+                    "Haptics (Per-Event): " + hapText,
+                    "Gyro Steering: " + gyroText
+                };
+
+                new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Gameplay & Feel")
+                        .setItems(items, new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int which) {
+                                if (which == 0) {
+                                    if (!SDLActivity.mBrokenLibraries) {
+                                        try { nativeRadioSkip(1); } catch (Throwable ignored) {}
+                                    }
+                                } else if (which == 1) {
+                                    if (!SDLActivity.mBrokenLibraries) {
+                                        try { nativeRadioSkip(-1); } catch (Throwable ignored) {}
+                                    }
+                                } else if (which == 2) {
+                                    openDynamicCameraDialog(cfg[0]);
+                                } else if (which == 3) {
+                                    openHapticsDialog(cfg);
+                                } else if (which == 4) {
+                                    openGyroDialog(cfg);
+                                }
+                            }
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+            }
+        });
+    }
+
+    private void openDynamicCameraDialog(int currentMode) {
+        final String[] choices = {
+            "Off (Stock Camera)",
+            "Subtle (Speed FOV + Gentle Lean/Lag)",
+            "Arcade (Wider Speed FOV + Dynamic Lean/Lag)"
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Dynamic Speed Camera")
+                .setSingleChoiceItems(choices, Math.max(0, Math.min(2, currentMode)), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (!SDLActivity.mBrokenLibraries) {
+                            try { nativeSetDynamicCamera(which); } catch (Throwable ignored) {}
+                        }
+                        dialog.dismiss();
+                        openGameplayFeelDialog();
+                    }
+                })
+                .setNegativeButton("Back", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { openGameplayFeelDialog(); }
+                })
+                .show();
+    }
+
+    private void openHapticsDialog(int[] cfg) {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dpPx(16);
+        root.setPadding(pad, dpPx(10), pad, dpPx(6));
+
+        final CheckBox masterCb = new CheckBox(this);
+        masterCb.setText("Enable Controller Haptics (Master)");
+        masterCb.setChecked(cfg[1] != 0);
+        masterCb.setTextColor(Color.WHITE);
+        root.addView(masterCb);
+
+        final String[] sliderNames = {
+            "Master Strength",
+            "Gear Shift",
+            "Drift",
+            "Impact & Crash",
+            "Road Surface"
+        };
+        final int[] values = new int[] { cfg[2], cfg[3], cfg[4], cfg[5], cfg[6] };
+        final SeekBar[] bars = new SeekBar[5];
+        final TextView[] labels = new TextView[5];
+
+        for (int i = 0; i < 5; ++i) {
+            final int idx = i;
+            TextView tv = new TextView(this);
+            tv.setText(sliderNames[i] + ": " + values[i] + "%");
+            tv.setTextColor(Color.rgb(220, 228, 240));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dpPx(10);
+            root.addView(tv, tlp);
+
+            SeekBar sb = new SeekBar(this);
+            sb.setMax(100);
+            sb.setProgress(Math.max(0, Math.min(100, values[i])));
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    values[idx] = progress;
+                    labels[idx].setText(sliderNames[idx] + ": " + progress + "%");
+                }
+                @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+                @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            });
+            root.addView(sb);
+            labels[i] = tv;
+            bars[i] = sb;
+        }
+        scroll.addView(root);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Per-Event Haptics")
+                .setView(scroll)
+                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (!SDLActivity.mBrokenLibraries) {
+                            try {
+                                nativeSetHaptics(masterCb.isChecked(), values[0], values[1], values[2], values[3], values[4]);
+                            } catch (Throwable ignored) {}
+                        }
+                        openGameplayFeelDialog();
+                    }
+                })
+                .setNeutralButton("Reset Defaults", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (!SDLActivity.mBrokenLibraries) {
+                            try { nativeSetHaptics(true, 100, 100, 100, 100, 100); } catch (Throwable ignored) {}
+                        }
+                        openGameplayFeelDialog();
+                    }
+                })
+                .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) { openGameplayFeelDialog(); }
+                })
+                .show();
+    }
+
+    private void openGyroDialog(int[] cfg) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dpPx(16);
+        root.setPadding(pad, dpPx(10), pad, dpPx(6));
+
+        final CheckBox enableCb = new CheckBox(this);
+        enableCb.setText("Enable Gyro Steering (Opt-In)");
+        enableCb.setChecked(cfg[7] != 0);
+        enableCb.setTextColor(Color.WHITE);
+        root.addView(enableCb);
+
+        TextView note = new TextView(this);
+        note.setText("Tilt left/right to steer while driving. When Off, Android sensors are never registered (zero CPU/battery overhead).");
+        note.setTextColor(Color.rgb(175, 186, 204));
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dpPx(4);
+        root.addView(note, nlp);
+
+        final int[] dz = { Math.max(0, Math.min(20, cfg[8])) };
+        final int[] sens = { Math.max(10, Math.min(100, cfg[9])) };
+
+        final TextView dzLabel = new TextView(this);
+        dzLabel.setText("Deadzone: " + dz[0] + "\u00B0");
+        dzLabel.setTextColor(Color.rgb(220, 228, 240));
+        dzLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams dtlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dtlp.topMargin = dpPx(12);
+        root.addView(dzLabel, dtlp);
+
+        SeekBar dzBar = new SeekBar(this);
+        dzBar.setMax(20);
+        dzBar.setProgress(dz[0]);
+        dzBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                dz[0] = progress;
+                dzLabel.setText("Deadzone: " + progress + "\u00B0");
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        root.addView(dzBar);
+
+        final TextView sensLabel = new TextView(this);
+        sensLabel.setText("Sensitivity: " + sens[0]);
+        sensLabel.setTextColor(Color.rgb(220, 228, 240));
+        sensLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        stlp.topMargin = dpPx(12);
+        root.addView(sensLabel, stlp);
+
+        SeekBar sensBar = new SeekBar(this);
+        sensBar.setMax(90); // 10..100
+        sensBar.setProgress(sens[0] - 10);
+        sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                sens[0] = 10 + progress;
+                sensLabel.setText("Sensitivity: " + sens[0]);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        root.addView(sensBar);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Gyro Steering")
+                .setView(root)
+                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        boolean en = enableCb.isChecked();
+                        mGyroEnabled = en;
+                        mGyroDeadzoneDeg = dz[0];
+                        mGyroSensitivity = sens[0];
+                        if (en) {
+                            startGyroSensorIfNeeded();
+                        } else {
+                            stopGyroSensor();
+                        }
+                        if (!SDLActivity.mBrokenLibraries) {
+                            try { nativeSetGyroConfig(en, dz[0], sens[0]); } catch (Throwable ignored) {}
+                        }
+                        openGameplayFeelDialog();
+                    }
+                })
+                .setNeutralButton("Reset Defaults", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        mGyroEnabled = false;
+                        mGyroDeadzoneDeg = 5;
+                        mGyroSensitivity = 50;
+                        stopGyroSensor();
+                        if (!SDLActivity.mBrokenLibraries) {
+                            try { nativeSetGyroConfig(false, 5, 50); } catch (Throwable ignored) {}
+                        }
+                        openGameplayFeelDialog();
+                    }
+                })
+                .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) { openGameplayFeelDialog(); }
+                })
+                .show();
     }
 
     public void openCustomDriverDialog() {

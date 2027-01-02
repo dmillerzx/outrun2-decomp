@@ -216,6 +216,28 @@ unsigned tweak_anisotropy();                   // anisotropic_filtering: 0 (off)
 void set_tweak_anisotropy(unsigned);
 unsigned tweak_vibration_strength();          // vibration_strength, 0..100
 void set_tweak_vibration_strength(unsigned);
+// Per-event haptic strength multipliers (0..100, default 100): gear shift, drift, impact, road surface.
+unsigned tweak_haptic_gear();
+void set_tweak_haptic_gear(unsigned);
+unsigned tweak_haptic_drift();
+void set_tweak_haptic_drift(unsigned);
+unsigned tweak_haptic_impact();
+void set_tweak_haptic_impact(unsigned);
+unsigned tweak_haptic_surface();
+void set_tweak_haptic_surface(unsigned);
+// Opt-in dynamic speed camera preset (0 = off, 1 = subtle, 2 = arcade; default 0 = off).
+unsigned tweak_dynamic_camera();
+void set_tweak_dynamic_camera(unsigned);
+const char* dynamic_camera_key(unsigned);
+// Opt-in handheld gyro steering (default off; zero sensor overhead when disabled).
+bool tweak_gyro_steering();
+void set_tweak_gyro_steering(bool);
+unsigned tweak_gyro_deadzone();               // degrees, 0..20 (default 5)
+void set_tweak_gyro_deadzone(unsigned);
+unsigned tweak_gyro_sensitivity();            // 10..100 (default 50)
+void set_tweak_gyro_sensitivity(unsigned);
+void set_gyro_steering_axis(float);           // runtime atomic steering input [-1, 1]
+float gyro_steering_axis();
 // debug_course (a check aid, off by default; Options > Enhancements > GAME > DEBUG COURSE): a Time
 // Attack race runs this stage whatever course its menu chose. The stage is the 6A54E0 descriptor
 // index 0..29 (0..14 OutRun 2, 15..29 OutRun 2 SP, debug_course_name), then 30..36 the OutRun 2 Xbox
@@ -324,6 +346,25 @@ inline unsigned tweak_anisotropy(){return 0u;}
 inline void set_tweak_anisotropy(unsigned){}
 inline unsigned tweak_vibration_strength(){return 0u;}
 inline void set_tweak_vibration_strength(unsigned){}
+inline unsigned tweak_haptic_gear(){return 100u;}
+inline void set_tweak_haptic_gear(unsigned){}
+inline unsigned tweak_haptic_drift(){return 100u;}
+inline void set_tweak_haptic_drift(unsigned){}
+inline unsigned tweak_haptic_impact(){return 100u;}
+inline void set_tweak_haptic_impact(unsigned){}
+inline unsigned tweak_haptic_surface(){return 100u;}
+inline void set_tweak_haptic_surface(unsigned){}
+inline unsigned tweak_dynamic_camera(){return 0u;}
+inline void set_tweak_dynamic_camera(unsigned){}
+inline const char* dynamic_camera_key(unsigned){return "off";}
+inline bool tweak_gyro_steering(){return false;}
+inline void set_tweak_gyro_steering(bool){}
+inline unsigned tweak_gyro_deadzone(){return 5u;}
+inline void set_tweak_gyro_deadzone(unsigned){}
+inline unsigned tweak_gyro_sensitivity(){return 50u;}
+inline void set_tweak_gyro_sensitivity(unsigned){}
+inline void set_gyro_steering_axis(float){}
+inline float gyro_steering_axis(){return 0.f;}
 constexpr int DebugCourseCount=39,DebugCourseXboxFirst=30,DebugCourseXboxCourseFirst=37;
 inline int tweak_debug_course(){return -1;}
 inline void set_tweak_debug_course(int){}

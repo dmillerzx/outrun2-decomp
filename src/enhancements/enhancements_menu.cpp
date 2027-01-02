@@ -148,6 +148,9 @@ const char* enhancements_row_label(Row r){
     case Row::ArcadeHud:return "HUD";
     case Row::Fixes:return "FIXES";case Row::Back:return "BACK";case Row::Reset:return "RESET";
     case Row::Vibration:return "VIBRATION";case Row::VibrationLevel:return "VIBRATION LEVEL";
+    case Row::HapticGear:return "HAPTIC GEAR SHIFT";case Row::HapticDrift:return "HAPTIC DRIFT";
+    case Row::HapticImpact:return "HAPTIC IMPACT";case Row::HapticSurface:return "HAPTIC SURFACE";
+    case Row::DynamicCamera:return "DYNAMIC CAMERA";
     case Row::ButtonIcons:return "BUTTON ICONS";
     case Row::PadLayout:return "PAD LAYOUT";
     case Row::CustomDeadZone:return "DEAD ZONE";case Row::DirectSteering:return "DIRECT STEERING";
@@ -202,6 +205,7 @@ std::vector<Row> enhancements_rows(Page p,bool race){
         r={Row::SmoothViews,Row::CustomView};
         if(race&&tweak_on(Tweak::CustomView))r.push_back(Row::EditView);   // the view is in use in the race pause only
         r.push_back(Row::LookAround);
+        r.push_back(Row::DynamicCamera);
 #if !defined(OR2_VITA)
 #endif
         break;
@@ -214,7 +218,7 @@ std::vector<Row> enhancements_rows(Page p,bool race){
     case Page::HdPacks:{const auto n=hd_pack_keys().size();for(std::size_t i=0;i<n;++i)r.push_back(PackSlots[i]);break;}
     case Page::Controls:   // after CONFIGURATION and SENSITIVITY
         r={Row::CustomDeadZone,Row::DirectSteering};
-        if(vibration_row_available())r.insert(r.end(),{Row::Vibration,Row::VibrationLevel});
+        if(vibration_row_available())r.insert(r.end(),{Row::Vibration,Row::VibrationLevel,Row::HapticGear,Row::HapticDrift,Row::HapticImpact,Row::HapticSurface});
         r.insert(r.end(),{Row::ButtonIcons,Row::PadLayout,Row::Horn});break;
     case Page::Audio:r={Row::CustomMusic,Row::CdSwitcher,Row::CdTitle,Row::CdShuffle};break;   // the game's AUDIO window
     }
@@ -259,7 +263,7 @@ std::vector<std::string> enhancements_page_keys(Page p){
     case Page::Graphics:return {"hd_pack","arcade_textures","arcade_models","arcade_hud","car_lighting_pc","xbox_lighting","sun_style","sun_strength","sky_glow","glow_strength","glow_quality","hi_def_characters","restore_jp_clarissa",
                                 "car_base_shadow","traffic_shadows","traffic_shadow_distance","reflection_update_rate","reflection_resolution","draw_distance","disable_stage_culling",
                                 "disable_vehicle_lods","lod_bias","small_object_range","psp_stage_pack","render_worker"};
-    case Page::Camera:return {"smooth_view_blend","custom_view","custom_view_height","custom_view_distance","custom_view_pitch","custom_view_fov",
+    case Page::Camera:return {"smooth_view_blend","dynamic_camera","custom_view","custom_view_height","custom_view_distance","custom_view_pitch","custom_view_fov",
                               "look_around"};
     case Page::Game:return {"hud_toggle","menu_selection_wrap","skip_logos","random_highway_anim_sets","show_outrun_miles",
                             "disable_countdown_timer","unlock_all_cars","unlock_all_courses","c2c_manual_default","holly_course_2","upnp","hide_online_text","online_chat","server_notifications",
@@ -268,6 +272,7 @@ std::vector<std::string> enhancements_page_keys(Page p){
                              "fireworks_fix","z_precision_fix","stable_draw_sort","right_bunki_anim_fix","pegasus_clop_fix",
                              "scenery_behind_fix","water_backdrop_fix","reflection_freeze_fix","course_geometry_fixes","course_texture_fixes"};
     case Page::Controls:return {"steering_dead_zone","steering_curve_bypass","vibration","vibration_strength",
+                                "haptic_gear","haptic_drift","haptic_impact","haptic_surface",
                                 "button_icons","pad_layout","allow_horn"};
     case Page::Audio:return {"music_wav","cd_switcher","cd_switcher_title","cd_switcher_shuffle"};
     default:return {};
@@ -286,6 +291,11 @@ std::vector<std::string> enhancements_row_keys(Row r){
     case Row::DrawDistance:return {"draw_distance","disable_stage_culling","disable_vehicle_lods","lod_bias","small_object_range"};
     case Row::Vibration:return {"vibration","vibration_strength"};
     case Row::VibrationLevel:return {"vibration_strength"};
+    case Row::HapticGear:return {"haptic_gear"};
+    case Row::HapticDrift:return {"haptic_drift"};
+    case Row::HapticImpact:return {"haptic_impact"};
+    case Row::HapticSurface:return {"haptic_surface"};
+    case Row::DynamicCamera:return {"dynamic_camera"};
     case Row::CustomView:return {"custom_view","custom_view_height","custom_view_distance","custom_view_pitch","custom_view_fov"};
     case Row::CustomDeadZone:return {"steering_dead_zone"};
     case Row::ButtonIcons:return {"button_icons"};
@@ -370,6 +380,16 @@ std::vector<std::string> enhancements_choices(Row r,int& index){
     case Row::Vibration:return vibration_choices(index);
     case Row::VibrationLevel:index=int(tweak_vibration_strength()/10u);
         return {"0%","10%","20%","30%","40%","50%","60%","70%","80%","90%","100%"};
+    case Row::HapticGear:index=int(tweak_haptic_gear()/10u);
+        return {"0%","10%","20%","30%","40%","50%","60%","70%","80%","90%","100%"};
+    case Row::HapticDrift:index=int(tweak_haptic_drift()/10u);
+        return {"0%","10%","20%","30%","40%","50%","60%","70%","80%","90%","100%"};
+    case Row::HapticImpact:index=int(tweak_haptic_impact()/10u);
+        return {"0%","10%","20%","30%","40%","50%","60%","70%","80%","90%","100%"};
+    case Row::HapticSurface:index=int(tweak_haptic_surface()/10u);
+        return {"0%","10%","20%","30%","40%","50%","60%","70%","80%","90%","100%"};
+    case Row::DynamicCamera:index=int(tweak_dynamic_camera());
+        return {"Off","Subtle","Arcade"};
     case Row::CustomDeadZone:{
         const float z=tweak_steering_dead_zone(-1.f);
         index=0;
@@ -531,6 +551,11 @@ bool enhancements_step(Row r,bool next){
     case Row::GlowQuality:{const auto quality=to==0?GlowQuality::Low:to==1?GlowQuality::Medium:to==2?GlowQuality::High:GlowQuality::VeryHigh;
         set_glow_quality(quality);set_sky_glow_fast(false);save("glow_quality",glow_quality_key(quality));break;}
     case Row::VibrationLevel:set_tweak_vibration_strength(unsigned(to)*10u);save("vibration_strength",std::to_string(to*10));break;
+    case Row::HapticGear:set_tweak_haptic_gear(unsigned(to)*10u);save("haptic_gear",std::to_string(to*10));break;
+    case Row::HapticDrift:set_tweak_haptic_drift(unsigned(to)*10u);save("haptic_drift",std::to_string(to*10));break;
+    case Row::HapticImpact:set_tweak_haptic_impact(unsigned(to)*10u);save("haptic_impact",std::to_string(to*10));break;
+    case Row::HapticSurface:set_tweak_haptic_surface(unsigned(to)*10u);save("haptic_surface",std::to_string(to*10));break;
+    case Row::DynamicCamera:set_tweak_dynamic_camera(unsigned(to));save("dynamic_camera",dynamic_camera_key(unsigned(to)));break;
     case Row::CustomDeadZone:{const float z=to?float(DeadZonePercents[std::size_t(to-1)])*0.01f:-1.f;set_tweak_steering_dead_zone(z);save("steering_dead_zone",to?number(z):"off");break;}
     case Row::DrawDistance:set_draw_distance_level(DrawDistanceLevel(to));break;
     case Row::ReflectionFaces:{const float rate=to?float(ReflectionFaces[std::size_t(to-1)])/6.f:0.f;

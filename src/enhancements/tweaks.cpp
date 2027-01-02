@@ -98,6 +98,33 @@ bool parse_strength(const std::string& value,unsigned& out){
 }
 constexpr unsigned DefaultVibrationStrength=100;
 unsigned g_vibration_strength=DefaultVibrationStrength;
+constexpr unsigned DefaultHapticEventStrength=100;
+unsigned g_haptic_gear=DefaultHapticEventStrength;
+unsigned g_haptic_drift=DefaultHapticEventStrength;
+unsigned g_haptic_impact=DefaultHapticEventStrength;
+unsigned g_haptic_surface=DefaultHapticEventStrength;
+constexpr const char* HapticGearKey="haptic_gear";
+constexpr const char* HapticDriftKey="haptic_drift";
+constexpr const char* HapticImpactKey="haptic_impact";
+constexpr const char* HapticSurfaceKey="haptic_surface";
+constexpr const char* DynamicCameraKey="dynamic_camera";
+unsigned g_dynamic_camera=0u;   // 0 = off, 1 = subtle, 2 = arcade (default off)
+bool parse_dynamic_camera(const std::string& v,unsigned& out){
+    const auto t=trim(v);
+    if(t=="off"||t=="0"){out=0u;return true;}
+    if(t=="subtle"||t=="1"){out=1u;return true;}
+    if(t=="arcade"||t=="2"){out=2u;return true;}
+    return false;
+}
+constexpr const char* GyroSteeringKey="gyro_steering";
+constexpr const char* GyroDeadzoneKey="gyro_deadzone";
+constexpr const char* GyroSensitivityKey="gyro_sensitivity";
+constexpr unsigned DefaultGyroDeadzone=5u;
+constexpr unsigned DefaultGyroSensitivity=50u;
+std::atomic<bool> g_gyro_steering{false};
+std::atomic<unsigned> g_gyro_deadzone{DefaultGyroDeadzone};
+std::atomic<unsigned> g_gyro_sensitivity{DefaultGyroSensitivity};
+std::atomic<float> g_gyro_axis{0.f};
 constexpr unsigned DefaultAnisotropy=OnVita?0u:(OnSwitch||OnAndroid)?4u:16u;   // handhelds: lighter default
 unsigned g_anisotropy=DefaultAnisotropy;
 constexpr const char* AnisotropyKey="anisotropic_filtering";
@@ -168,6 +195,14 @@ bool parse_percent(const std::string& v,unsigned& out){
     const auto t=trim(v);if(t.empty()||t.size()>3)return false;
     for(const char c:t)if(c<'0'||c>'9')return false;
     const unsigned n=unsigned(std::stoul(t));if(n>100)return false;
+    out=n;return true;
+}
+bool parse_gyro_deadzone(const std::string& v,unsigned& out){
+    unsigned n{};if(!parse_percent(v,n)||n>20u)return false;
+    out=n;return true;
+}
+bool parse_gyro_sensitivity(const std::string& v,unsigned& out){
+    unsigned n{};if(!parse_percent(v,n)||n<10u)return false;
     out=n;return true;
 }
 bool parse_reflection_size(const std::string& v,unsigned& out){
@@ -258,6 +293,7 @@ void sync_inline(){
     g_camera_znear.enabled=tweak_on(Tweak::ZPrecisionFix);
     auto& v=g_camera_views;v.tv=tweak_on(Tweak::TvCamera);v.extra_views=tweak_on(Tweak::ExtraViews);
     v.custom_on=tweak_on(Tweak::CustomView);v.smooth_blend=tweak_on(Tweak::SmoothViewBlend);v.look_on=tweak_on(Tweak::LookAround);
+    v.dynamic_mode=g_dynamic_camera==1u?DynamicCameraMode::Subtle:g_dynamic_camera==2u?DynamicCameraMode::Arcade:DynamicCameraMode::Off;
 }
 // custom_view_height / _distance / _pitch / _fov: a number inside the row's range.
 struct CustomKey { const char* key;CustomViewRow row; };
@@ -322,6 +358,14 @@ void tweaks_reset(const std::vector<std::string>& keys){
         else if(key=="small_object_range"){g_small_object_range=DefaultSmallObjectRange;out.push_back({key,std::to_string(DefaultSmallObjectRange)});}
         else if(key=="glow_strength"){g_glow_strength=DefaultGlowStrength;out.push_back({key,std::to_string(DefaultGlowStrength)});}
         else if(key==VibrationStrengthKey){g_vibration_strength=DefaultVibrationStrength;out.push_back({key,std::to_string(DefaultVibrationStrength)});}
+        else if(key==HapticGearKey){g_haptic_gear=DefaultHapticEventStrength;out.push_back({key,std::to_string(DefaultHapticEventStrength)});}
+        else if(key==HapticDriftKey){g_haptic_drift=DefaultHapticEventStrength;out.push_back({key,std::to_string(DefaultHapticEventStrength)});}
+        else if(key==HapticImpactKey){g_haptic_impact=DefaultHapticEventStrength;out.push_back({key,std::to_string(DefaultHapticEventStrength)});}
+        else if(key==HapticSurfaceKey){g_haptic_surface=DefaultHapticEventStrength;out.push_back({key,std::to_string(DefaultHapticEventStrength)});}
+        else if(key==DynamicCameraKey){g_dynamic_camera=0u;out.push_back({key,"off"});}
+        else if(key==GyroSteeringKey){g_gyro_steering.store(false,std::memory_order_relaxed);g_gyro_axis.store(0.f,std::memory_order_relaxed);out.push_back({key,"0"});}
+        else if(key==GyroDeadzoneKey){g_gyro_deadzone.store(DefaultGyroDeadzone,std::memory_order_relaxed);out.push_back({key,std::to_string(DefaultGyroDeadzone)});}
+        else if(key==GyroSensitivityKey){g_gyro_sensitivity.store(DefaultGyroSensitivity,std::memory_order_relaxed);out.push_back({key,std::to_string(DefaultGyroSensitivity)});}
         else if(key==SteeringDeadZoneKey){g_steering_dead_zone=0.1f;out.push_back({key,"0.1"});}
         else if(key==DrawDistanceKey){g_draw_distance=DefaultDrawDistance;out.push_back({key,std::to_string(DefaultDrawDistance)});}
         else if(key==TrafficShadowDistanceKey){g_traffic_shadow_distance=DefaultTrafficShadowDistance;out.push_back({key,std::to_string(DefaultTrafficShadowDistance)});}
@@ -366,6 +410,14 @@ void tweaks_load(const std::string& options_path){
         if(key==TransparencyKey)(void)parse_transparency(line.substr(eq+1),g_transparency);
         if(key==OnlineServerKey)(void)parse_server(line.substr(eq+1),g_online_server);
         if(key==VibrationStrengthKey)(void)parse_percent(line.substr(eq+1),g_vibration_strength);
+        if(key==HapticGearKey)(void)parse_percent(line.substr(eq+1),g_haptic_gear);
+        if(key==HapticDriftKey)(void)parse_percent(line.substr(eq+1),g_haptic_drift);
+        if(key==HapticImpactKey)(void)parse_percent(line.substr(eq+1),g_haptic_impact);
+        if(key==HapticSurfaceKey)(void)parse_percent(line.substr(eq+1),g_haptic_surface);
+        if(key==DynamicCameraKey)(void)parse_dynamic_camera(line.substr(eq+1),g_dynamic_camera);
+        {bool b{};if(key==GyroSteeringKey&&parse_bool(line.substr(eq+1),b))g_gyro_steering.store(b,std::memory_order_relaxed);}
+        {unsigned n{};if(key==GyroDeadzoneKey&&parse_gyro_deadzone(line.substr(eq+1),n))g_gyro_deadzone.store(n,std::memory_order_relaxed);}
+        {unsigned n{};if(key==GyroSensitivityKey&&parse_gyro_sensitivity(line.substr(eq+1),n))g_gyro_sensitivity.store(n,std::memory_order_relaxed);}
         if(key==AnisotropyKey)(void)parse_anisotropy(line.substr(eq+1),g_anisotropy);
         if(key==ReflectionSizeKey)(void)parse_reflection_size(line.substr(eq+1),g_reflection_size);
         if(key==ReflectionRateKey)(void)parse_rate(line.substr(eq+1),g_reflection_rate);
@@ -411,6 +463,11 @@ bool is_tweak_option(const std::string& key,const std::string& value){
     TransparencyAa t;if(key==TransparencyKey)return parse_transparency(value,t);
     std::string h;if(key==OnlineServerKey)return parse_server(value,h);
     unsigned n;if(key==VibrationStrengthKey)return parse_percent(value,n);
+    if(key==HapticGearKey||key==HapticDriftKey||key==HapticImpactKey||key==HapticSurfaceKey)return parse_percent(value,n);
+    if(key==DynamicCameraKey)return parse_dynamic_camera(value,n);
+    if(key==GyroSteeringKey)return parse_bool(value,b);
+    if(key==GyroDeadzoneKey)return parse_gyro_deadzone(value,n);
+    if(key==GyroSensitivityKey)return parse_gyro_sensitivity(value,n);
     if(key==AnisotropyKey)return parse_anisotropy(value,n);
     if(key==ReflectionSizeKey)return parse_reflection_size(value,n);
     float r;if(key==ReflectionRateKey)return parse_rate(value,r);
@@ -519,8 +576,30 @@ void save_custom_view(){
     for(const auto& k:CustomKeys)values.push_back({k.key,custom_number(custom_view_value(k.row))});
     (void)write_options(path,values);
 }
-void tweaks_all_off(){for(auto& e:table())e.on=false;set_button_icons_option(int(ButtonFamily::None));g_anisotropy=0;g_reflection_size=0;g_reflection_rate=0.f;g_steering_dead_zone=-1.f;g_steering_sensitivity=-1;g_draw_distance=0;g_lod_bias=0;g_debug_course=-1;sync_inline();}
+void tweaks_all_off(){for(auto& e:table())e.on=false;set_button_icons_option(int(ButtonFamily::None));g_anisotropy=0;g_reflection_size=0;g_reflection_rate=0.f;g_steering_dead_zone=-1.f;g_steering_sensitivity=-1;g_draw_distance=0;g_lod_bias=0;g_debug_course=-1;g_dynamic_camera=0u;g_gyro_steering.store(false,std::memory_order_relaxed);g_gyro_axis.store(0.f,std::memory_order_relaxed);sync_inline();}
 unsigned tweak_vibration_strength(){return g_vibration_strength;}
+unsigned tweak_haptic_gear(){return g_haptic_gear;}
+void set_tweak_haptic_gear(unsigned n){g_haptic_gear=std::min(n,100u);}
+unsigned tweak_haptic_drift(){return g_haptic_drift;}
+void set_tweak_haptic_drift(unsigned n){g_haptic_drift=std::min(n,100u);}
+unsigned tweak_haptic_impact(){return g_haptic_impact;}
+void set_tweak_haptic_impact(unsigned n){g_haptic_impact=std::min(n,100u);}
+unsigned tweak_haptic_surface(){return g_haptic_surface;}
+void set_tweak_haptic_surface(unsigned n){g_haptic_surface=std::min(n,100u);}
+unsigned tweak_dynamic_camera(){return g_dynamic_camera;}
+void set_tweak_dynamic_camera(unsigned mode){g_dynamic_camera=mode>2u?0u:mode;sync_inline();}
+const char* dynamic_camera_key(unsigned mode){return mode==1u?"subtle":mode==2u?"arcade":"off";}
+bool tweak_gyro_steering(){return g_gyro_steering.load(std::memory_order_relaxed);}
+void set_tweak_gyro_steering(bool on){g_gyro_steering.store(on,std::memory_order_relaxed);if(!on)g_gyro_axis.store(0.f,std::memory_order_relaxed);}
+unsigned tweak_gyro_deadzone(){return g_gyro_deadzone.load(std::memory_order_relaxed);}
+void set_tweak_gyro_deadzone(unsigned deg){g_gyro_deadzone.store(std::min(deg,20u),std::memory_order_relaxed);}
+unsigned tweak_gyro_sensitivity(){return g_gyro_sensitivity.load(std::memory_order_relaxed);}
+void set_tweak_gyro_sensitivity(unsigned s){g_gyro_sensitivity.store(std::clamp(s,10u,100u),std::memory_order_relaxed);}
+void set_gyro_steering_axis(float axis){
+    if(!(axis>=-1.f&&axis<=1.f))axis=0.f;
+    g_gyro_axis.store(axis,std::memory_order_relaxed);
+}
+float gyro_steering_axis(){return g_gyro_steering.load(std::memory_order_relaxed)?g_gyro_axis.load(std::memory_order_relaxed):0.f;}
 unsigned tweak_anisotropy(){return g_anisotropy;}
 std::uint32_t tweak_highway_anim_set(std::uint32_t mode,std::uint32_t a,std::uint32_t b){
     if(!tweak_on(Tweak::RandomHighwayAnimSets))return mode;
@@ -604,6 +683,14 @@ std::vector<KeyLine> key_lines(){
         b(Tweak::RestoreJpClarissa,"The Japanese Clarissa model (0: the PC's export model)."),
         b(Tweak::Vibration,"Controller vibration, the Xbox version's, HD on Switch and DualSense pads (0: no vibration, as the PC)."),
         {"vibration_strength","Vibration strength in percent, 0..100.",std::to_string(DefaultVibrationStrength),true},
+        {HapticGearKey,"Gear shift haptic strength in percent, 0..100.",std::to_string(DefaultHapticEventStrength),true},
+        {HapticDriftKey,"Drift haptic strength in percent, 0..100.",std::to_string(DefaultHapticEventStrength),true},
+        {HapticImpactKey,"Crash and wall impact haptic strength in percent, 0..100.",std::to_string(DefaultHapticEventStrength),true},
+        {HapticSurfaceKey,"Road surface and rumble-strip haptic strength in percent, 0..100.",std::to_string(DefaultHapticEventStrength),true},
+        {DynamicCameraKey,"Opt-in dynamic speed-based camera FOV widen and corner lean/lag: off (default), subtle, or arcade.","off",false},
+        {GyroSteeringKey,"Opt-in handheld gyro steering during active driving (0: off, zero sensor overhead; 1: on).","0",false},
+        {GyroDeadzoneKey,"Gyro steering deadzone in degrees, 0..20.",std::to_string(DefaultGyroDeadzone),false},
+        {GyroSensitivityKey,"Gyro steering sensitivity, 10..100.",std::to_string(DefaultGyroSensitivity),false},
         b(Tweak::HudToggle,"F10 or the D-pad left hides / shows the race HUD with a short fade (0: no key, as the PC)."),
         b(Tweak::OutRunMiles,"The menus' \"Not Signed In\" line also shows the license's OutRun miles (0: as the PC)."),
         b(Tweak::NoCountdown,"The race timer no longer counts down: a leisurely drive with no time over. hide: the timer is also hidden (0: the timer runs, as the PC)."),

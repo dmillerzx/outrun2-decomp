@@ -3,6 +3,7 @@
 #include "platform/native_runtime.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <random>
 
@@ -22,6 +23,8 @@ constexpr const char* Titles[CdSwitcherTracks]{
 constexpr int TitleFrames=120,TitleFadeFrames=45;
 bool g_next_held{},g_prev_held{};
 int g_title_frames{},g_title_track{-1};
+std::atomic<int> g_pending_step{0};
+CdSwitcherNotify g_notify;
 // cd_switcher_shuffle: one order for the whole run, drawn at the first use.
 const int* shuffled_order(){
     static const auto order=[]{
@@ -63,11 +66,20 @@ bool parse_cd_switcher_pad(const std::string& name,CdSwitcherPad& pad){
     if(name=="none"){pad=CdSwitcherPad::None;return true;}
     return false;
 }
+void cd_switcher_request_step(int delta){
+    if(delta!=0)g_pending_step.store(delta>0?1:-1,std::memory_order_release);
+}
+void set_cd_switcher_notify(CdSwitcherNotify cb){g_notify=std::move(cb);}
 void cd_switcher_frame(platform::NativeRuntimeContext& c,bool next_held,bool prev_held){
-    const bool next=next_held&&!g_next_held,prev=prev_held&&!g_prev_held;
+    const bool next_edge=next_held&&!g_next_held,prev_edge=prev_held&&!g_prev_held;
     g_next_held=next_held;g_prev_held=prev_held;
-    if(c.mode_state.current!=16u){g_title_frames=0;return;}
+    if(c.mode_state.current!=16u){g_title_frames=0;g_pending_step.store(0,std::memory_order_relaxed);return;}
     if(g_title_frames>0)--g_title_frames;
+    const bool paused=(c.start_mode.game_flag_780248!=0u)||(c.event_function36.title_pause_flag_7d2614!=0u)||
+                      (c.event_function36.title_pause_flag_95b214!=0u);
+    const int queued=paused?0:g_pending_step.exchange(0,std::memory_order_acq_rel);
+    const bool next=(!paused&&next_edge)||queued>0;
+    const bool prev=(!paused&&prev_edge)||queued<0;
     if(!tweak_on(Tweak::CdSwitcher)||(!next&&!prev))return;
     auto& f=c.event_function36;
     const auto& license=f.frontend_profiles.active;
@@ -79,5 +91,9 @@ void cd_switcher_frame(platform::NativeRuntimeContext& c,bool next_held,bool pre
     ++f.music_play_requests;f.music_last_track=std::uint32_t(track);
     if(f.music_play)(void)f.music_play(f.music_user,0u,unsigned(track),1u); // 401000(0, track, 1), as 4868C5
     g_title_track=track;g_title_frames=TitleFrames;
+    if(g_notify&&tweak_on(Tweak::CdSwitcherTitle)&&cd_switcher_track_title(track)){
+        char buf[80];std::snprintf(buf,sizeof buf,"#%02d. %s",track+1,Titles[track]);
+        g_notify(track,buf);
+    }
 }
 }

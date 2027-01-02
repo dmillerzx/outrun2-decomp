@@ -55,10 +55,18 @@ CdSwitcherKeys& cd_switcher_keys();
 bool parse_cd_switcher_pad(const std::string&,CdSwitcherPad&);
 // Once per game frame in a race: the next / previous inputs held now (edges taken here).
 void cd_switcher_frame(platform::NativeRuntimeContext&,bool next_held,bool prev_held);
+// Request an asynchronous track step (e.g., from the Android power menu; delta > 0 = next, < 0 = prev).
+void cd_switcher_request_step(int delta);
+// Platform hook notified when cd_switcher changes the active race track (e.g., Android HUD toast).
+using CdSwitcherNotify=std::function<void(int track,const std::string& label)>;
+void set_cd_switcher_notify(CdSwitcherNotify);
 #else
 // The original game: the race keeps its track.
 inline CdSwitcherKeys& cd_switcher_keys(){static CdSwitcherKeys k{0,0,CdSwitcherPad::None};return k;}
 inline void cd_switcher_frame(platform::NativeRuntimeContext&,bool,bool){}
+inline void cd_switcher_request_step(int){}
+using CdSwitcherNotify=std::function<void(int track,const std::string& label)>;
+inline void set_cd_switcher_notify(CdSwitcherNotify){}
 inline bool cd_switcher_title(std::string&,std::uint32_t&){return false;}
 #endif
 }

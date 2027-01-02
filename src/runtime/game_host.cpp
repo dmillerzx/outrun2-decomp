@@ -1455,8 +1455,11 @@ void input_sample(void* user,pf::NativeInputState& out){
     out.connected=pad.connected||keyboard!=0u;
     out.raw_buttons_held=held;
     out.raw_buttons_down=down;
+    const bool race_paused=s.runtime&&((s.runtime->start_mode.game_flag_780248!=0u)||
+        (s.runtime->event_function36.title_pause_flag_7d2614!=0u)||
+        (s.runtime->event_function36.title_pause_flag_95b214!=0u));
     if(s.runtime)enhancements::boot_logos_frame(*s.runtime,down);   // skip_logos: a new press skips the boot logo on screen
-    if(s.runtime)enhancements::vibration_tick(s.runtime->mode_state.current==16u);   // vibration: off outside the driving race (pause, race end)
+    if(s.runtime)enhancements::vibration_tick(s.runtime->mode_state.current==16u&&!race_paused);   // vibration: off outside active driving (pause, race end)
 #if !defined(OR2_ANDROID)
     if(s.runtime)enhancements::hud_toggle_frame(s.runtime->mode_state.current==16u,hud_key,(pad.held&PadLeft)!=0u,s.runtime->mode_state.current==18u);   // hud_toggle: F10 / the pad's D-pad left
 #else
@@ -1471,11 +1474,13 @@ void input_sample(void* user,pf::NativeInputState& out){
     {const bool race=s.runtime&&s.runtime->mode_state.current==16u;
      enhancements::camera_views_orbit_input(race?pad.right.x:0,race?pad.right.y:0);}
     // cd_switcher (cd_switcher.hpp): the next / previous track keys (a key the game's keyboard mapping
-    // uses in the race keeps its action) and the pad's D-pad up / down, in a race.
+    // uses in the race keeps its action), pad D-pad up/down, and conflict-free handheld combos
+    // (Select+R1 next, Select+L1 prev, L3+R3 next) during active unpaused driving.
+    std::uint64_t radio_consumed=0;
     if(s.runtime&&enhancements::tweak_on(enhancements::Tweak::CdSwitcher)){
         const auto& k=enhancements::cd_switcher_keys();
         bool next=false,prev=false;
-        if(s.runtime->mode_state.current==16u){
+        if(s.runtime->mode_state.current==16u&&!race_paused){
             if(s.read_keys){
                 std::array<std::uint8_t,256> keys{};s.read_keys(keys);
                 auto free=[&](std::uint8_t dik){std::array<std::uint8_t,256> probe{};probe[dik]=0x80u;
@@ -1485,6 +1490,9 @@ void input_sample(void* user,pf::NativeInputState& out){
             }
             if(k.pad==enhancements::CdSwitcherPad::DpadUp&&(pad.held&PadUp)!=0u)next=true;
             if(k.pad==enhancements::CdSwitcherPad::DpadUp&&(pad.held&PadDown)!=0u)prev=true;   // D-pad down: the previous track
+            if((pad.held&(PadMinus|PadR))==(PadMinus|PadR)){next=true;radio_consumed|=PadR|PadMinus;}
+            if((pad.held&(PadMinus|PadL))==(PadMinus|PadL)){prev=true;radio_consumed|=PadL|PadMinus;}
+            if((pad.held&(PadStickL|PadStickR))==(PadStickL|PadStickR)){next=true;radio_consumed|=PadStickL|PadStickR;}
         }
         enhancements::cd_switcher_frame(*s.runtime,next,prev);
     }
@@ -1514,8 +1522,17 @@ void input_sample(void* user,pf::NativeInputState& out){
             honking=held_horn;
         }
     }
-    auto controller_held=separate_keyboard?pad_held:held;
-    auto controller_down=separate_keyboard?pad_down:down;
+    auto controller_held=(separate_keyboard?pad_held:held)&~radio_consumed;
+    auto controller_down=(separate_keyboard?pad_down:down)&~radio_consumed;
+    // Opt-in handheld gyro steering: active driving only (mode 16, unpaused), blended with left stick.
+    if(driving&&!race_paused&&enhancements::tweak_gyro_steering()){
+        const float gx=enhancements::gyro_steering_axis();
+        if(gx!=0.f){
+            const std::int32_t add=std::int32_t(gx*32767.f);
+            pad.left.x=std::clamp<std::int32_t>(pad.left.x+add,-32767,32767);
+            out.connected=true;
+        }
+    }
     // While driving, the D-pad's horizontal directions belong to HUD toggle
     // and its free counterpart on desktop/console; on Android keep D-pad steering active.
 #if !defined(OR2_ANDROID)

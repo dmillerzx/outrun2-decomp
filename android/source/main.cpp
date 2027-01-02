@@ -31,12 +31,16 @@
 #include "system/files.hpp"
 #include "system/network_bsd.hpp"
 #include "system/setup_screen.hpp"
+#include "enhancements/cd_switcher.hpp"
 #include "enhancements/gpu_backend.hpp"
 #include "enhancements/frame_rate.hpp"
+#include "enhancements/music_wav.hpp"
 #include "enhancements/texture_packs.hpp"
+#include "enhancements/tweaks.hpp"
 #include "enhancements/vibration.hpp"
 #include "enhancements/video.hpp"
 #include "enhancements/pad_layout.hpp"
+#include "platform/music_stream.hpp"
 #include <sys/system_properties.h>
 #include "audio.hpp"
 #include "renderer.hpp"
@@ -106,6 +110,129 @@ Java_org_outrun2_c2c_OutRunActivity_nativeGetActivePadName(JNIEnv* env, jclass) 
 extern "C" JNIEXPORT void JNICALL
 Java_org_outrun2_c2c_OutRunActivity_nativeReloadControls(JNIEnv*, jclass) {
     g_controls_reload.store(true, std::memory_order_release);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeRadioSkip(JNIEnv*, jclass, jint delta) {
+    outrun::enhancements::cd_switcher_request_step(static_cast<int>(delta));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetGyroSteer(JNIEnv*, jclass, jfloat steer) {
+    outrun::enhancements::set_gyro_steering_axis(static_cast<float>(steer));
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeGetWave3Config(JNIEnv* env, jclass) {
+    jint vals[10];
+    vals[0] = static_cast<jint>(outrun::enhancements::tweak_dynamic_camera());
+    vals[1] = outrun::enhancements::tweak_on(outrun::enhancements::Tweak::Vibration) ? 1 : 0;
+    vals[2] = static_cast<jint>(outrun::enhancements::tweak_vibration_strength());
+    vals[3] = static_cast<jint>(outrun::enhancements::tweak_haptic_gear());
+    vals[4] = static_cast<jint>(outrun::enhancements::tweak_haptic_drift());
+    vals[5] = static_cast<jint>(outrun::enhancements::tweak_haptic_impact());
+    vals[6] = static_cast<jint>(outrun::enhancements::tweak_haptic_surface());
+    vals[7] = outrun::enhancements::tweak_gyro_steering() ? 1 : 0;
+    vals[8] = static_cast<jint>(outrun::enhancements::tweak_gyro_deadzone());
+    vals[9] = static_cast<jint>(outrun::enhancements::tweak_gyro_sensitivity());
+    jintArray out = env->NewIntArray(10);
+    if (out) {
+        env->SetIntArrayRegion(out, 0, 10, vals);
+    }
+    return out;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetDynamicCamera(JNIEnv*, jclass, jint mode) {
+    const unsigned m = (mode >= 0 && mode <= 2) ? static_cast<unsigned>(mode) : 0u;
+    outrun::enhancements::set_tweak_dynamic_camera(m);
+    const auto& path = outrun::enhancements::tweaks_options_path();
+    if (!path.empty()) {
+        outrun::enhancements::write_options(path, {{"dynamic_camera", outrun::enhancements::dynamic_camera_key(m)}});
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetHaptics(JNIEnv*, jclass, jboolean masterOn, jint masterPct,
+                                                     jint gearPct, jint driftPct, jint impactPct, jint surfacePct) {
+    const bool on = (masterOn == JNI_TRUE);
+    const unsigned master = static_cast<unsigned>(std::clamp<int>(masterPct, 0, 100));
+    const unsigned gear = static_cast<unsigned>(std::clamp<int>(gearPct, 0, 100));
+    const unsigned drift = static_cast<unsigned>(std::clamp<int>(driftPct, 0, 100));
+    const unsigned impact = static_cast<unsigned>(std::clamp<int>(impactPct, 0, 100));
+    const unsigned surface = static_cast<unsigned>(std::clamp<int>(surfacePct, 0, 100));
+    if (!on) {
+        outrun::enhancements::vibration_stop();
+    }
+    outrun::enhancements::set_tweak(outrun::enhancements::Tweak::Vibration, on);
+    outrun::enhancements::set_tweak_vibration_strength(master);
+    outrun::enhancements::set_tweak_haptic_gear(gear);
+    outrun::enhancements::set_tweak_haptic_drift(drift);
+    outrun::enhancements::set_tweak_haptic_impact(impact);
+    outrun::enhancements::set_tweak_haptic_surface(surface);
+    const auto& path = outrun::enhancements::tweaks_options_path();
+    if (!path.empty()) {
+        outrun::enhancements::write_options(path, {
+            {"vibration", on ? "1" : "0"},
+            {"vibration_strength", std::to_string(master)},
+            {"haptic_gear", std::to_string(gear)},
+            {"haptic_drift", std::to_string(drift)},
+            {"haptic_impact", std::to_string(impact)},
+            {"haptic_surface", std::to_string(surface)},
+        });
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetGyroConfig(JNIEnv*, jclass, jboolean enabled,
+                                                        jint deadzoneDeg, jint sensitivity) {
+    const bool on = (enabled == JNI_TRUE);
+    const unsigned dz = static_cast<unsigned>(std::clamp<int>(deadzoneDeg, 0, 20));
+    const unsigned sens = static_cast<unsigned>(std::clamp<int>(sensitivity, 10, 100));
+    outrun::enhancements::set_tweak_gyro_steering(on);
+    outrun::enhancements::set_tweak_gyro_deadzone(dz);
+    outrun::enhancements::set_tweak_gyro_sensitivity(sens);
+    const auto& path = outrun::enhancements::tweaks_options_path();
+    if (!path.empty()) {
+        outrun::enhancements::write_options(path, {
+            {"gyro_steering", on ? "1" : "0"},
+            {"gyro_deadzone", std::to_string(dz)},
+            {"gyro_sensitivity", std::to_string(sens)},
+        });
+    }
+}
+
+static void android_show_now_playing_toast(const std::string& label) {
+    JNIEnv* env = reinterpret_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    jobject activity = reinterpret_cast<jobject>(SDL_AndroidGetActivity());
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID mid = cls ? env->GetStaticMethodID(cls, "showNowPlayingToast", "(Ljava/lang/String;)V") : nullptr;
+    if (mid) {
+        jstring jlabel = env->NewStringUTF(label.c_str());
+        env->CallStaticVoidMethod(cls, mid, jlabel);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (jlabel) env->DeleteLocalRef(jlabel);
+    }
+    if (cls) env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+}
+
+static void android_sync_gyro_from_options() {
+    JNIEnv* env = reinterpret_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    jobject activity = reinterpret_cast<jobject>(SDL_AndroidGetActivity());
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID mid = cls ? env->GetStaticMethodID(cls, "syncGyroFromOptions", "(ZII)V") : nullptr;
+    if (mid) {
+        const jboolean en = outrun::enhancements::tweak_gyro_steering() ? JNI_TRUE : JNI_FALSE;
+        const jint dz = static_cast<jint>(outrun::enhancements::tweak_gyro_deadzone());
+        const jint sens = static_cast<jint>(outrun::enhancements::tweak_gyro_sensitivity());
+        env->CallStaticVoidMethod(cls, mid, en, dz, sens);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (cls) env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
 }
 
 static SDL_GameController* s_active_controller = nullptr;
@@ -840,6 +967,8 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 if (hat & SDL_HAT_LEFT) held |= rt::PadLeft;
                 if (hat & SDL_HAT_RIGHT) held |= rt::PadRight;
             }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSTICK)) held |= rt::PadStickL;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) held |= rt::PadStickR;
 
             // Analog triggers with configurable threshold (default 25%)
             const int16_t trig_thresh = g_controls.trigger_threshold_raw();
@@ -1245,6 +1374,24 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                 }
                 break;
             }
+            // Sync persisted Wave 3 options (gyro steering off by default -> zero sensor registration)
+            // and install the mid-race "Now Playing" radio skip HUD toast callback.
+            android_sync_gyro_from_options();
+            const std::string sound_root = retail_root;
+            outrun::enhancements::set_cd_switcher_notify([sound_root](int track, const std::string& label) {
+                std::string text = label;
+                if (const char* name = outrun::platform::music_track_name_771ad8(static_cast<unsigned>(track))) {
+                    for (const auto& custom : outrun::enhancements::music_custom_names(name)) {
+                        if (android_file_exists(sound_root + "/Sound/" + custom) ||
+                            android_file_exists(sound_root + "/sound/" + custom)) {
+                            const bool is_flac = custom.size() >= 5 && custom.compare(custom.size() - 5, 5, ".flac") == 0;
+                            text += is_flac ? " [FLAC]" : " [WAV]";
+                            break;
+                        }
+                    }
+                }
+                android_show_now_playing_toast(text);
+            });
 
             rt::FrontendSession fe{};
             const char* fe_phase = nullptr;

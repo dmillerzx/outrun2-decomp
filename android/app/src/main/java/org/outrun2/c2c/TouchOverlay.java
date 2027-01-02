@@ -92,6 +92,18 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
     private TextView mOpacityLabel;
     private TextView mEditToggleBtn;
     private TextView mQuitEditBtn;
+    private TextView mNowPlayingToast;
+    private final Runnable mNowPlayingHideRunnable = new Runnable() {
+        @Override public void run() {
+            if (mNowPlayingToast != null) {
+                mNowPlayingToast.animate().alpha(0f).setDuration(420).withEndAction(new Runnable() {
+                    @Override public void run() {
+                        if (mNowPlayingToast != null) mNowPlayingToast.setVisibility(View.GONE);
+                    }
+                }).start();
+            }
+        }
+    };
 
     // Drag & pinch scratch fields (zero allocations during ACTION_MOVE)
     private float mDragDownRawX;
@@ -220,7 +232,7 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
                 }
                 for (int i = 0; i < mRoot.getChildCount(); i++) {
                     View c = mRoot.getChildAt(i);
-                    if (c == mQuitLayer) continue;
+                    if (c == mQuitLayer || c == mNowPlayingToast) continue;
                     if (c == mEditScrim || c == mEditBar) {
                         c.setVisibility((show && mEditMode) ? View.VISIBLE : View.GONE);
                     } else if (c == mEditToggleBtn) {
@@ -825,8 +837,53 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         // Floating Edit Layout toolbar (hidden until Edit Mode is active)
         addEditToolbar();
 
+        // Non-intrusive click-through "Now Playing" radio skip HUD pill (always eligible above gameplay)
+        addNowPlayingToast();
+
         // Anchored power/quit button and modal (added last = always on top)
         addPowerButton(lp(44, 44, TR, 0, 10, 10, 0));
+    }
+
+    private void addNowPlayingToast() {
+        TextView t = new TextView(mActivity);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.argb(208, 16, 22, 34));
+        g.setCornerRadius(dp(18));
+        g.setStroke(dp(1.2f), Color.argb(185, 96, 200, 255));
+        t.setBackground(g);
+        t.setTextColor(Color.WHITE);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(16), dp(6), dp(16), dp(6));
+        t.setSingleLine(true);
+        t.setClickable(false);
+        t.setFocusable(false);
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        t.setVisibility(View.GONE);
+        t.setAlpha(0f);
+        mNowPlayingToast = t;
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        p.topMargin = dp(12);
+        mRoot.addView(t, p);
+    }
+
+    void showNowPlayingToast(final String label) {
+        if (label == null || label.isEmpty()) return;
+        mHandler.post(new Runnable() {
+            @Override public void run() {
+                if (mNowPlayingToast == null) return;
+                mHandler.removeCallbacks(mNowPlayingHideRunnable);
+                mNowPlayingToast.animate().cancel();
+                mNowPlayingToast.setText("\u266B  Now Playing: " + label);
+                mNowPlayingToast.setAlpha(0f);
+                mNowPlayingToast.setVisibility(View.VISIBLE);
+                mNowPlayingToast.animate().alpha(0.95f).setDuration(180).start();
+                mHandler.postDelayed(mNowPlayingHideRunnable, 2400);
+            }
+        });
     }
 
     private void addEditToggleButton() {
@@ -1104,11 +1161,22 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
         });
         card.addView(mQuitEditBtn, ep);
 
-        // Keyboard & controller remapping dialog (controls.ini)
-        TextView ctrlBtn = pill("Edit Controls", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
-        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
-        cpLp.bottomMargin = dp(8);
+        // Controls (controls.ini) & Gameplay/Feel (Radio, Dynamic Camera, Haptics, Gyro) row
+        LinearLayout inputRow = new LinearLayout(mActivity);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView ctrlBtn = pill("Controls", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
+        TextView feelBtn = pill("Gameplay & Feel", Color.rgb(222, 232, 246), Color.rgb(20, 62, 132));
+        ctrlBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        feelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams iLp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        LinearLayout.LayoutParams iLp2 = new LinearLayout.LayoutParams(0, dp(38), 1.25f);
+        iLp2.leftMargin = dp(8);
+        inputRow.addView(ctrlBtn, iLp1);
+        inputRow.addView(feelBtn, iLp2);
+        LinearLayout.LayoutParams irLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        irLp.bottomMargin = dp(8);
+        card.addView(inputRow, irLp);
         ctrlBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
                 hideQuit();
@@ -1117,7 +1185,14 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
                 }
             }
         });
-        card.addView(ctrlBtn, cpLp);
+        feelBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                hideQuit();
+                if (mActivity instanceof OutRunActivity) {
+                    ((OutRunActivity) mActivity).openGameplayFeelDialog();
+                }
+            }
+        });
 
         // Custom Vulkan Driver (.zip) picker (AdrenoTools: Turnip / PanVK compatible)
         TextView drvBtn = pill("Vulkan Driver", Color.rgb(228, 232, 238), Color.rgb(36, 48, 68));
@@ -1218,8 +1293,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
             @Override public void onClick(View view) { hideQuit(); }
         });
 
-        mQuitItems = new TextView[] { mQuitEditBtn, ctrlBtn, drvBtn, dispBtn, backupBtn, diagBtn, logBtn, no, yes };
-        mQuitDefaultIdx = 7; // Resume
+        mQuitItems = new TextView[] { mQuitEditBtn, ctrlBtn, feelBtn, drvBtn, dispBtn, backupBtn, diagBtn, logBtn, no, yes };
+        mQuitDefaultIdx = 8; // Resume
 
         mQuitLayer.addView(card, new FrameLayout.LayoutParams(dp(300),
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
@@ -1241,8 +1316,8 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
     }
 
     private TextView[] mQuitItems;
-    private int mQuitFocusIdx = 7;
-    private int mQuitDefaultIdx = 7;
+    private int mQuitFocusIdx = 8;
+    private int mQuitDefaultIdx = 8;
 
     private void updateQuitFocusHighlight() {
         if (mQuitItems == null) return;
@@ -1264,25 +1339,25 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
     void moveQuitFocus(int delta) {
         if (mQuitItems == null || mQuitItems.length == 0) return;
         int cur = mQuitFocusIdx;
-        // Rows: [0] EditTouch, [1] EditCtrl, [2] Driver, [3,4] Display/Backup, [5,6] Diag/Log, [7,8] Resume/Quit
+        // Rows: [0] EditTouch, [1,2] Controls/Gameplay&Feel, [3] Driver, [4,5] Display/Backup, [6,7] Diag/Log, [8,9] Resume/Quit
         if (delta > 0) {
             if (cur == 0) cur = 1;
-            else if (cur == 1) cur = 2;
-            else if (cur == 2) cur = 3;
-            else if (cur == 3 || cur == 4) cur = 5;
-            else if (cur == 5 || cur == 6) cur = 7;
+            else if (cur == 1 || cur == 2) cur = 3;
+            else if (cur == 3) cur = 4;
+            else if (cur == 4 || cur == 5) cur = 6;
+            else if (cur == 6 || cur == 7) cur = 8;
             else cur = 0;
         } else {
-            if (cur == 0) cur = 7;
-            else if (cur == 1) cur = 0;
-            else if (cur == 2) cur = 1;
-            else if (cur == 3 || cur == 4) cur = 2;
-            else if (cur == 5 || cur == 6) cur = 3;
-            else cur = 5;
+            if (cur == 0) cur = 8;
+            else if (cur == 1 || cur == 2) cur = 0;
+            else if (cur == 3) cur = 1;
+            else if (cur == 4 || cur == 5) cur = 3;
+            else if (cur == 6 || cur == 7) cur = 4;
+            else cur = 6;
         }
         // Skip hidden Edit Touch Layout when touch overlay is hidden
         if (cur == 0 && (mQuitEditBtn == null || mQuitEditBtn.getVisibility() != View.VISIBLE)) {
-            cur = delta > 0 ? 1 : 7;
+            cur = delta > 0 ? 1 : 8;
         }
         mQuitFocusIdx = Math.max(0, Math.min(mQuitItems.length - 1, cur));
         updateQuitFocusHighlight();
@@ -1290,12 +1365,14 @@ final class TouchOverlay implements InputManager.InputDeviceListener {
 
     void moveQuitHorizontal(int delta) {
         if (mQuitItems == null) return;
-        if (mQuitFocusIdx == 3 && delta > 0) mQuitFocusIdx = 4;
-        else if (mQuitFocusIdx == 4 && delta < 0) mQuitFocusIdx = 3;
-        else if (mQuitFocusIdx == 5 && delta > 0) mQuitFocusIdx = 6;
-        else if (mQuitFocusIdx == 6 && delta < 0) mQuitFocusIdx = 5;
-        else if (mQuitFocusIdx == 7 && delta > 0) mQuitFocusIdx = 8;
-        else if (mQuitFocusIdx == 8 && delta < 0) mQuitFocusIdx = 7;
+        if (mQuitFocusIdx == 1 && delta > 0) mQuitFocusIdx = 2;
+        else if (mQuitFocusIdx == 2 && delta < 0) mQuitFocusIdx = 1;
+        else if (mQuitFocusIdx == 4 && delta > 0) mQuitFocusIdx = 5;
+        else if (mQuitFocusIdx == 5 && delta < 0) mQuitFocusIdx = 4;
+        else if (mQuitFocusIdx == 6 && delta > 0) mQuitFocusIdx = 7;
+        else if (mQuitFocusIdx == 7 && delta < 0) mQuitFocusIdx = 6;
+        else if (mQuitFocusIdx == 8 && delta > 0) mQuitFocusIdx = 9;
+        else if (mQuitFocusIdx == 9 && delta < 0) mQuitFocusIdx = 8;
         updateQuitFocusHighlight();
     }
 

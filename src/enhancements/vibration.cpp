@@ -96,7 +96,19 @@ bool vibration_step(bool next){
 }
 void vibration_set(float low,float high,VibrationCue cue){
     if(!tweak_on(Tweak::Vibration)){vibration_stop();return;}
-    const float scale=float(tweak_vibration_strength())/100.f;
+    unsigned event_pct=100u;
+    switch(cue){
+    case VibrationCue::Gear:event_pct=tweak_haptic_gear();break;
+    case VibrationCue::Drift:event_pct=tweak_haptic_drift();break;
+    case VibrationCue::Impact:
+    case VibrationCue::Contact:event_pct=tweak_haptic_impact();break;
+    case VibrationCue::Surface:
+    case VibrationCue::Rough:
+    case VibrationCue::Bump:
+    case VibrationCue::Engine:event_pct=tweak_haptic_surface();break;
+    default:break;
+    }
+    const float scale=(float(tweak_vibration_strength())/100.f)*(float(event_pct)/100.f);
     low=std::clamp(low,0.f,1.f)*scale;high=std::clamp(high,0.f,1.f)*scale;
     if(!hd_active())cue=VibrationCue::None;   // the motor pads: the speeds alone
     ++g_since;g_idle=0;g_pulse=0;
