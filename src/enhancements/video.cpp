@@ -114,6 +114,7 @@ const char* antialiasing_label(Antialiasing a){
     case Antialiasing::Msaa2x:return "MSAA 2x";
     case Antialiasing::Msaa4x:return "MSAA 4x";
     case Antialiasing::Fxaa:return "FXAA";
+    case Antialiasing::Smaa1x:return "SMAA 1x";
     case Antialiasing::Fsr31:return "FSR 3.1";
     case Antialiasing::Fsr4Int8:return "FSR 4 INT8";
     case Antialiasing::Dlss:return "DLSS";
@@ -133,6 +134,7 @@ const char* antialiasing_key(Antialiasing a){
     case Antialiasing::Msaa2x:return "msaa2";
     case Antialiasing::Msaa4x:return "msaa4";
     case Antialiasing::Fxaa:return "fxaa";
+    case Antialiasing::Smaa1x:return "smaa";
     case Antialiasing::Fsr31:return "fsr3.1";
     case Antialiasing::Fsr4Int8:return "fsr4-int8";
     case Antialiasing::Dlss:return "dlss";
@@ -146,6 +148,7 @@ bool parse_antialiasing(const std::string& value,Antialiasing& out){
     if(v=="msaa2"||v=="2"){out=Antialiasing::Msaa2x;return true;}
     if(v=="msaa4"||v=="4"){out=Antialiasing::Msaa4x;return true;}
     if(v=="fxaa"){out=Antialiasing::Fxaa;return true;}
+    if(v=="smaa"||v=="smaa1x"){out=Antialiasing::Smaa1x;return true;}
     if(v=="fsr3.1"){out=Antialiasing::Fsr31;return true;}
     if(v=="fsr4-int8"){out=Antialiasing::Fsr4Int8;return true;}
     if(v=="dlss"){out=Antialiasing::Dlss;return true;}

@@ -14,7 +14,7 @@
 
 namespace outrun::enhancements {
 enum class TransparencyAa : std::uint8_t;
-enum class Antialiasing : std::uint8_t { Off, Msaa2x, Msaa4x, Fxaa, Fsr31, Fsr4Int8, Dlss, MetalFx };
+enum class Antialiasing : std::uint8_t { Off, Msaa2x, Msaa4x, Fxaa, Smaa1x, Fsr31, Fsr4Int8, Dlss, MetalFx };
 
 // Selected scene output resolution, in pixels. FSR quality derives a smaller
 // internal scene size; Native AA and the 2D layer use the selected size.
@@ -148,7 +148,7 @@ float output_aspect();
 
 std::string resolution_label(const Resolution&);   // "1920x1080"
 const char* antialiasing_label(Antialiasing);
-// options.ini values: off / msaa2 / msaa4 / fxaa (the older 0 / 2 / 4 too).
+// options.ini values: off / msaa2 / msaa4 / fxaa / smaa (the older 0 / 2 / 4 too).
 const char* antialiasing_key(Antialiasing);
 bool parse_antialiasing(const std::string&,Antialiasing&);
 bool parse_resolution(const std::string&,Resolution&);   // "1920x1080"

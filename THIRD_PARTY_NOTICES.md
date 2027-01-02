@@ -173,10 +173,10 @@ THE SOFTWARE.
 
 ## NVIDIA FXAA 3.11 (BSD-3-Clause)
 
-The optional Switch SMAA 1x implementation and its area/search lookup tables
-are by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and
-Diego Gutierrez, under the permissive license retained in
-`switch/shaders/third_party/SMAA-LICENSE.txt`. The optional CMAA2 implementation
+The optional Switch and Vulkan/Android SMAA 1x implementations and their
+area/search lookup tables are by Jorge Jimenez, Jose I. Echevarria, Belen Masia,
+Fernando Navarro and Diego Gutierrez (`iryoku/smaa`), under the permissive MIT
+license retained in `switch/shaders/third_party/SMAA-LICENSE.txt`. The optional CMAA2 implementation
 is Copyright (c) 2018 Intel Corporation, licensed under Apache License 2.0;
 the complete license is retained in `switch/shaders/third_party/CMAA2-LICENSE.txt`.
 Integration modifications are described in that directory's README. All three

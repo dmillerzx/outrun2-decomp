@@ -73,6 +73,8 @@ public:
     // (the 16:9 race HUD, enhancements/hud_widescreen.hpp); otherwise it is clipped to 4:3.
     void set_ui_rect(bool on,bool full=false){ui_rect_=on;ui_full_=on&&full;}
     void set_fxaa(bool on){fxaa_=on;}
+    void set_smaa(bool on);
+    bool smaa_enabled()const{return smaa_;}
     void set_msaa(unsigned samples){msaa_=samples==2||samples==4?samples:1;}
     vulkan::Texture back_texture()const{return back_;}
     bool frame_generation_available()const;
@@ -107,7 +109,7 @@ public:
     std::uint64_t gpu_nanoseconds()const{return context_.gpu_nanoseconds();}
     unsigned presentation_width()const{return back_->width;}
     unsigned presentation_height()const{return back_->height;}
-    std::uint32_t fxaa_passes{},msaa_resolves{};
+    std::uint32_t fxaa_passes{},smaa_passes{},msaa_resolves{};
     std::uint64_t submitted_draws{};
     std::uint64_t fsr_history_allocations{},fsr_history_reuses{};
     std::uint64_t native_vertex_draws{};
@@ -211,13 +213,15 @@ private:
     vulkan::Target target();
     vulkan::Context& context_;
     vulkan::Texture back_,back_depth_,msaa_colour_,msaa_depth_,fxaa_copy_,dummy2d_,dummycube_;
+    vulkan::Texture smaa_edges_,smaa_weights_,smaa_area_tex_,smaa_search_tex_;
     std::unordered_map<std::uint32_t,vulkan::Texture> images_,depths_;
     // Sampler handles belong to Context for its whole lifetime. Most stages
     // keep the same state across draws: skip six tree lookups per draw while
     // still detecting direct recovered-state writes and mip-count changes.
     struct SamplerCache {std::array<std::uint32_t,14> state{};unsigned levels{};VkSampler handle{};};
     std::array<SamplerCache,6> sampler_cache_{};
-    std::vector<Vertex> batch_; bool batch_rhw_{},ui_rect_{},fxaa_{},scene_finished_{},msaa_live_{},frame_open_{};
+    std::vector<Vertex> batch_; bool batch_rhw_{},ui_rect_{},fxaa_{},smaa_{},smaa_logged_{},scene_finished_{},msaa_live_{},frame_open_{};
+    unsigned smaa_logged_w_{},smaa_logged_h_{};
     bool ui_full_{},layer_2d_{};   // layer_2d_: the 2D layer started (finish_scene); pretransformed draws before it belong to the 3D scene
     // Port: shader catalogue (pc_soft_d3d9.hpp): the pipeline-relevant options and the
     // back-buffer variants (scene: multisampled / upscaled; the 2D layer after it).

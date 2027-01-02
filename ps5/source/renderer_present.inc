@@ -54,7 +54,7 @@ bool present_frame(RendererImpl& r){
         r.device->count_only=!rasterize;
 #ifdef OR2_PS5_VULKAN
         if(r.video_pending){r.video_pending=false;r.device->resize_back_buffer(r.video_width,r.video_height);}
-        r.device->set_ui_rect(g_widescreen,enhancements::hud_full_width());r.device->set_fxaa(r.video_fxaa);r.device->set_msaa(r.video_msaa);
+        r.device->set_ui_rect(g_widescreen,enhancements::hud_full_width());r.device->set_fxaa(r.video_fxaa);r.device->set_smaa(r.video_smaa);r.device->set_msaa(r.video_msaa);
 #ifdef OR2_VK_TEST_HOOKS
         // Offline software-renderer replays use the captured game's interval;
         // shader compilation/readback time must not trigger camera cuts.

@@ -52,6 +52,7 @@ inline unsigned lowest_set_bit(unsigned mask){
 }
 }
 #include "vk_fsr.inc"
+#include "vk_smaa_luts.inc"
 bool VulkanD3D9Device::default_frame_queries(){
 #ifdef OR2_PS5_PAYLOAD
     return false;
@@ -139,6 +140,20 @@ void VulkanD3D9Device::resize_back_buffer(unsigned w,unsigned h){
     if(back_&&back_->width==w&&back_->height==h)return;
     context_.end_pass();back_=context_.image(w,h);back_depth_=context_.image(w,h,1,1,context_.depth_format());
     msaa_colour_.reset();msaa_depth_.reset();fxaa_copy_.reset();
+    smaa_edges_.reset();smaa_weights_.reset();
+    smaa_logged_=false;
+}
+void VulkanD3D9Device::set_smaa(bool on){
+    if(smaa_==on)return;
+    smaa_=on;
+    if(!on){
+        smaa_edges_.reset();
+        smaa_weights_.reset();
+        if(smaa_logged_){
+            std::fprintf(stdout,"[vk-smaa] SMAA 1x disabled (passes=%u)\n",smaa_passes);
+            smaa_logged_=false;
+        }
+    }
 }
 namespace {
 // Context::prepare_* keys: this device's handles (one device at a time; a new one starts over).
@@ -909,6 +924,77 @@ void VulkanD3D9Device::finish_scene(){
     if(finish_fsr())return;
     if(msaa_live_){context_.resolve(msaa_colour_,back_);msaa_live_=false;
         context_.clear({back_,back_depth_},6,0,1,0);++msaa_resolves;return;}
+    if(smaa_){
+        const unsigned w=back_->width,h=back_->height;
+        if(!fxaa_copy_)fxaa_copy_=context_.image(w,h);
+        if(!smaa_edges_)smaa_edges_=context_.image(w,h);
+        if(!smaa_weights_)smaa_weights_=context_.image(w,h);
+        if(!smaa_area_tex_){
+            smaa_area_tex_=context_.image(smaa_luts::AreaWidth,smaa_luts::AreaHeight);
+            const auto rgba=smaa_luts::area_rgba8();
+            context_.upload(smaa_area_tex_,0,0,rgba.data(),rgba.size());
+        }
+        if(!smaa_search_tex_){
+            smaa_search_tex_=context_.image(smaa_luts::SearchWidth,smaa_luts::SearchHeight);
+            const auto rgba=smaa_luts::search_rgba8();
+            context_.upload(smaa_search_tex_,0,0,rgba.data(),rgba.size());
+        }
+        if(!smaa_logged_||smaa_logged_w_!=w||smaa_logged_h_!=h){
+            smaa_logged_=true;smaa_logged_w_=w;smaa_logged_h_=h;
+            std::fprintf(stdout,"[vk-smaa] SMAA 1x active (%ux%u, MIT iryoku/smaa High, AreaTex=%ux%u, SearchTex=%ux%u)\n",
+                w,h,smaa_luts::AreaWidth,smaa_luts::AreaHeight,smaa_luts::SearchWidth,smaa_luts::SearchHeight);
+        }
+        context_.copy(back_,fxaa_copy_);
+        const float metrics[4]{1.f/float(w),1.f/float(h),float(w),float(h)};
+        std::array<Slice,3> uniforms{};
+        uniforms[0]=context_.uniform(0,metrics,sizeof metrics);
+        const auto offsets=Context::uniform_offsets(uniforms);
+        std::array<std::uint32_t,14> linear_state{};
+        linear_state[1]=linear_state[2]=linear_state[3]=3;linear_state[5]=linear_state[6]=2;
+        const VkSampler linear_clamp=context_.sampler(linear_state,1);
+        std::array<std::uint32_t,14> point_state{};
+        point_state[1]=point_state[2]=point_state[3]=3;point_state[5]=point_state[6]=1;
+        const VkSampler point_clamp=context_.sampler(point_state,1);
+        const VkViewport viewport{0,0,float(w),float(h),0,1};
+        const VkRect2D rect{{0,0},{w,h}};
+        const float blend[4]{};
+        auto draw_smaa_pass=[&](const Texture& dst,unsigned shader_id,const std::array<Texture,12>& texs,const std::array<VkSampler,12>& samps,bool clear_dst){
+            context_.end_pass();
+            if(clear_dst)context_.clear({dst,{}},1,0x00000000u,1.f,0u);
+            const auto desc=context_.descriptors(uniforms,texs,samps);
+            context_.target({dst,{}},false);
+            PipelineState p{};p.layout=2;p.shader=shader_id;p.format=dst->format;
+            p.render[RS_CULLMODE]=CULL_NONE;p.render[RS_COLORWRITEENABLE]=15;
+            const auto cmd=context_.commands();
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,context_.pipeline(p));
+            vkCmdSetViewport(cmd,0,1,&viewport);vkCmdSetScissor(cmd,0,1,&rect);
+            vkCmdSetDepthBias(cmd,0,0,0);vkCmdSetBlendConstants(cmd,blend);
+            vkCmdSetStencilReference(cmd,VK_STENCIL_FACE_FRONT_AND_BACK,0);
+            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,context_.pipeline_layout(),0,1,&desc,unsigned(offsets.size()),offsets.data());
+            vkCmdDraw(cmd,3,1,0,0);
+        };
+        // Pass 1: Luma edge detection (discard relies on zero-cleared edges target).
+        {
+            std::array<Texture,12> texs{};texs[0]=fxaa_copy_;
+            std::array<VkSampler,12> samps{};samps[0]=linear_clamp;
+            draw_smaa_pass(smaa_edges_,4u,texs,samps,true);
+        }
+        // Pass 2: Blending weight calculation (AreaTex linear, SearchTex point).
+        {
+            std::array<Texture,12> texs{};texs[0]=smaa_edges_;texs[1]=smaa_area_tex_;texs[2]=smaa_search_tex_;
+            std::array<VkSampler,12> samps{};samps[0]=linear_clamp;samps[1]=linear_clamp;samps[2]=point_clamp;
+            draw_smaa_pass(smaa_weights_,5u,texs,samps,true);
+        }
+        // Pass 3: Neighborhood blending into back buffer.
+        {
+            std::array<Texture,12> texs{};texs[0]=fxaa_copy_;texs[1]=smaa_weights_;
+            std::array<VkSampler,12> samps{};samps[0]=linear_clamp;samps[1]=linear_clamp;
+            draw_smaa_pass(back_,6u,texs,samps,false);
+        }
+        context_.end_pass();
+        ++smaa_passes;
+        return;
+    }
     if(!fxaa_)return;
     if(!fxaa_copy_)fxaa_copy_=context_.image(back_->width,back_->height);
     context_.copy(back_,fxaa_copy_);

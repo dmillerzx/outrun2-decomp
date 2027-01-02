@@ -48,11 +48,16 @@ void GpuVideoBackend::set_output_aspect(float aspect){
 void GpuVideoBackend::set_msaa_available(bool x2,bool x4){
     msaa2_=x2;msaa4_=x4;settings_.antialiasing=loaded_aa_;settings_=supported(settings_);push();
 }
+void GpuVideoBackend::set_smaa_available(bool available,SmaaPush push){
+    smaa_available_=available&&OR2_ENHANCEMENTS;smaa_push_=std::move(push);
+    settings_.antialiasing=loaded_aa_;settings_=supported(settings_);this->push();
+}
 std::vector<Antialiasing> GpuVideoBackend::antialiasing_modes()const{
 #if !OR2_ENHANCEMENTS
     std::vector<Antialiasing> modes{Antialiasing::Off};
 #else
     std::vector<Antialiasing> modes{Antialiasing::Off,Antialiasing::Fxaa};
+    if(smaa_available_)modes.push_back(Antialiasing::Smaa1x);
 #endif
     if(msaa2_)modes.push_back(Antialiasing::Msaa2x);if(msaa4_)modes.push_back(Antialiasing::Msaa4x);
     for(auto version:fsr_versions_)modes.push_back(fsr_antialiasing(version));
@@ -132,6 +137,7 @@ void GpuVideoBackend::push()const{
     if(push_)push_(render.width,render.height,settings_.widescreen,
         settings_.antialiasing==Antialiasing::Msaa4x?4u:settings_.antialiasing==Antialiasing::Msaa2x?2u:1u,
         settings_.antialiasing==Antialiasing::Fxaa);
+    if(smaa_push_)smaa_push_(settings_.antialiasing==Antialiasing::Smaa1x);
     if(fsr_push_)fsr_push_(settings_.fsr);
 }
 void GpuVideoBackend::apply(const VideoSettings& s){

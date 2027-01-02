@@ -689,6 +689,7 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
             require(vkCreateShaderModule(device_,&s,nullptr,&shaders_[i]),"Create SPIR-V module");};
         shader(4,shaders::display_vert);shader(5,shaders::display_frag);shader(6,shaders::full_vert);shader(7,shaders::fxaa_frag);
         shader(12,shaders::generation_stability_frag);
+        shader(15,shaders::smaa_edge_frag);shader(16,shaders::smaa_weight_frag);shader(17,shaders::smaa_blend_frag);
         if constexpr(!typed::native_renderer_required){
             shader(0,shaders::pc_vert);shader(1,shaders::ffp_frag);shader(2,shaders::ps11_frag);shader(3,shaders::ps14_frag);
             shader(8,shaders::native_vert);shader(9,shaders::pc_fsr_vert);shader(10,shaders::native_fsr_vert);shader(11,shaders::ffp_fsr_frag);
@@ -711,14 +712,18 @@ Context::Context(unsigned width,unsigned height,bool native_display):native_(nat
                 std::make_pair(shaders::fxaa_frag,sizeof shaders::fxaa_frag),std::make_pair(shaders::generation_stability_frag,sizeof shaders::generation_stability_frag),std::make_pair(shaders::native_vert,sizeof shaders::native_vert),
                 std::make_pair(shaders::pc_fsr_vert,sizeof shaders::pc_fsr_vert),std::make_pair(shaders::native_fsr_vert,sizeof shaders::native_fsr_vert),
                 std::make_pair(shaders::ffp_fsr_frag,sizeof shaders::ffp_fsr_frag),std::make_pair(shaders::ps11_fsr_frag,sizeof shaders::ps11_fsr_frag),
-                std::make_pair(shaders::ps14_fsr_frag,sizeof shaders::ps14_fsr_frag),std::make_pair(shaders::stencil_frag,sizeof shaders::stencil_frag)})
+                std::make_pair(shaders::ps14_fsr_frag,sizeof shaders::ps14_fsr_frag),std::make_pair(shaders::stencil_frag,sizeof shaders::stencil_frag),
+                std::make_pair(shaders::smaa_edge_frag,sizeof shaders::smaa_edge_frag),std::make_pair(shaders::smaa_weight_frag,sizeof shaders::smaa_weight_frag),
+                std::make_pair(shaders::smaa_blend_frag,sizeof shaders::smaa_blend_frag)})
                 shader_hash_=hash_bytes(bytes.first,bytes.second,shader_hash_);
         }else{
             // The shared Context still presents and filters the typed frame. Its cache only warms these display pipelines.
             shader_hash_=hash_bytes(shaders::display_vert,sizeof shaders::display_vert);
             for(const auto bytes:{std::make_pair(shaders::display_frag,sizeof shaders::display_frag),
                 std::make_pair(shaders::full_vert,sizeof shaders::full_vert),std::make_pair(shaders::fxaa_frag,sizeof shaders::fxaa_frag),
-                std::make_pair(shaders::generation_stability_frag,sizeof shaders::generation_stability_frag)})
+                std::make_pair(shaders::generation_stability_frag,sizeof shaders::generation_stability_frag),
+                std::make_pair(shaders::smaa_edge_frag,sizeof shaders::smaa_edge_frag),std::make_pair(shaders::smaa_weight_frag,sizeof shaders::smaa_weight_frag),
+                std::make_pair(shaders::smaa_blend_frag,sizeof shaders::smaa_blend_frag)})
                 shader_hash_=hash_bytes(bytes.first,bytes.second,shader_hash_);
         }
         // Existing canonical pipeline keys stay valid; the driver cache keys
@@ -865,7 +870,7 @@ void Context::load_pipeline_cache(){
                     vk_header[2]==properties_.vendorID&&vk_header[3]==properties_.deviceID&&
                     std::memcmp(data.data()+16,properties_.pipelineCacheUUID,VK_UUID_SIZE)==0&&
                     hash_bytes(data.data(),data.size(),hash_bytes(cached_states_.data(),cached_states_.size()*sizeof(PipelineState)))==header.checksum;}
-            for(const auto& key:cached_states_)if(key.layout>3||(key.shader>2&&!(key.layout==2&&key.shader==3))||(key.samples!=1&&key.samples!=2&&key.samples!=4)||
+            for(const auto& key:cached_states_)if(key.layout>3||(key.shader>2&&!(key.layout==2&&key.shader>=3&&key.shader<=6))||(key.samples!=1&&key.samples!=2&&key.samples!=4)||
                 key.samples>max_samples_||key.depth>1||(key.format!=VK_FORMAT_R8G8B8A8_UNORM&&key.format!=VK_FORMAT_B8G8R8A8_UNORM))valid=false;
         }
         std::fclose(file);
@@ -1527,7 +1532,8 @@ VkPipeline Context::pipeline(const PipelineState& requested,bool ahead){
     VkPipelineShaderStageCreateInfo stages[2]{};for(auto& stage:stages){stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stage.pName="main";}
     stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=shaders_[state.temporal()?(state.layout==3?10:9):state.layout==1?4:state.layout==2?6:state.layout==3?8:0];
     const bool sample_interpolation=!state.temporal()&&state.samples>1&&r[254]==1&&features_.sampleRateShading;
-    stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=shaders_[state.temporal()?11:state.layout==1?5:state.layout==2?(state.shader==3?12:7):1+state.shader];
+    const unsigned full_frag=state.shader==3?12u:state.shader==4?15u:state.shader==5?16u:state.shader==6?17u:7u;
+    stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=shaders_[state.temporal()?11:state.layout==1?5:state.layout==2?full_frag:1+state.shader];
     if(sample_interpolation&&(state.layout==0||state.layout==3)&&!state.shader)stages[1].module=shaders_[13];
     std::array<VkSpecializationMapEntry,17> entries{};for(unsigned i=0;i<entries.size();++i)entries[i]={i,i*4,4};
     VkSpecializationInfo specialization{unsigned(entries.size()),entries.data(),sizeof(state.blobs),state.blobs.data()};

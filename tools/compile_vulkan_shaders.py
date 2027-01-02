@@ -103,6 +103,7 @@ sources['native.vert'] = native
 # in the module. Runtime replaces those call targets with the actual program,
 # and pads unused slots with a void no-op. No compiler runs on the console.
 from fsr_vulkan_shaders import add_fsr_sources
+
 add_fsr_sources(sources,native,native_constant_count)
 templates = {}
 for name in ('native.vert', 'ps11.frag', 'ps14.frag', 'native_fsr.vert', 'ps11_fsr.frag', 'ps14_fsr.frag'):
@@ -138,6 +139,43 @@ void main(){vec2 p=vec2(float((gl_VertexIndex<<1)&2),float(gl_VertexIndex&2));gl
 # The PS5 GL FXAA equation (src/render/vulkan/fxaa.frag).
 sources['fxaa.frag'] = (backend / 'fxaa.frag').read_text().replace('layout(binding=0)', 'layout(set=0,binding=3)')
 sources['generation_stability.frag']=(root/'src/enhancements/fsr_build/frame_generation_stability.frag').read_text()
+# MIT iryoku/smaa 1x 3-pass post-process (switch/shaders/third_party/SMAA.hlsl).
+smaa_core = (shaders / 'third_party/SMAA.hlsl').read_text(encoding='latin-1')
+smaa_header = (
+    '#version 450\n'
+    'layout(location=0) out vec4 outColor;\n'
+    'layout(std140,set=0,binding=0) uniform SmaaParams { vec4 metrics; };\n'
+    '#define SMAA_GLSL_4\n'
+    '#define SMAA_PRESET_HIGH\n'
+    '#define SMAA_RT_METRICS metrics\n'
+)
+sources['smaa_edge.frag'] = (
+    smaa_header
+    + 'layout(set=0,binding=3) uniform sampler2D colorTex;\n'
+    + smaa_core
+    + '\nvoid main(){vec2 uv=gl_FragCoord.xy*metrics.xy;vec4 offset[3];'
+      'SMAAEdgeDetectionVS(uv,offset);'
+      'outColor=vec4(SMAALumaEdgeDetectionPS(uv,offset,colorTex),0.0,0.0);}\n'
+)
+sources['smaa_weight.frag'] = (
+    smaa_header
+    + 'layout(set=0,binding=3) uniform sampler2D edgesTex;\n'
+    + 'layout(set=0,binding=4) uniform sampler2D areaTex;\n'
+    + 'layout(set=0,binding=5) uniform sampler2D searchTex;\n'
+    + smaa_core
+    + '\nvoid main(){vec2 uv=gl_FragCoord.xy*metrics.xy;vec4 offset[3];vec2 pixcoord;'
+      'SMAABlendingWeightCalculationVS(uv,pixcoord,offset);'
+      'outColor=SMAABlendingWeightCalculationPS(uv,pixcoord,offset,edgesTex,areaTex,searchTex,vec4(0.0));}\n'
+)
+sources['smaa_blend.frag'] = (
+    smaa_header
+    + 'layout(set=0,binding=3) uniform sampler2D colorTex;\n'
+    + 'layout(set=0,binding=4) uniform sampler2D blendTex;\n'
+    + smaa_core
+    + '\nvoid main(){vec2 uv=gl_FragCoord.xy*metrics.xy;vec4 offset;'
+      'SMAANeighborhoodBlendingVS(uv,offset);'
+      'outColor=vec4(SMAANeighborhoodBlendingPS(uv,offset,colorTex,blendTex).rgb,1.0);}\n'
+)
 header = ['#pragma once', '#include <cstdint>', '#include <cstddef>', '#include <array>', '#include "vk_shader_link.hpp"', 'namespace outrun::render::vulkan::shaders {']
 binaries = {}
 def emit(symbol, data):
@@ -148,7 +186,7 @@ def emit(symbol, data):
     header.append('};')
 for name, source in sources.items():
     path = args.output.parent / name
-    path.write_text(source)
+    path.write_text(source, encoding='utf-8')
     binary = path.with_suffix(path.suffix+'.spv')
     if Path(args.compiler).stem.lower() == 'glslc':
         stage = 'vert' if name.endswith('.vert') else 'frag'

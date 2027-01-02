@@ -119,6 +119,13 @@ public class OutRunActivity extends SDLActivity {
                                                int gearPct, int driftPct, int impactPct, int surfacePct);
     public static native void nativeSetGyroConfig(boolean enabled, int deadzoneDeg, int sensitivity);
 
+    /** Wave E display & arcade feel JNI bindings (AA Off/FXAA/SMAA 1x, steering_curve_bypass, arcade_hud). */
+    public static native String nativeGetAntialiasingKey();
+    public static native String nativeSetAntialiasingKey(String key);
+    public static native int[] nativeGetArcadeConfig();
+    public static native void nativeSetSteeringCurveBypass(boolean enabled);
+    public static native void nativeSetArcadeHud(boolean enabled);
+
     /** Streams a chunk of an in-app HD pack HTTP GET response back to native pack_http.cpp. */
     public static native boolean nativeHttpChunk(long nativeCtx, byte[] data, int len, long total);
 
@@ -1127,6 +1134,11 @@ public class OutRunActivity extends SDLActivity {
         sb.append("Conservative Mobile: ").append(getConservativeMobileLabel()).append('\n');
         sb.append("Display: ").append(getAspectModeLabel())
                 .append(" | Cutout Safe-Area: ").append(isCutoutSafeArea() ? "On" : "Off").append('\n');
+        int[] arcadeCfg = readArcadeConfigSafe();
+        sb.append("Anti-Aliasing: ").append(antialiasingLabel(readAntialiasingKeySafe()))
+                .append(" | Direct Steering: ").append(arcadeCfg[0] != 0 ? "On" : "Off")
+                .append(" | Arcade HUD: ").append(arcadeCfg[1] != 0 ? "Arcade" : "PC")
+                .append(arcadeCfg[2] != 0 ? " (Files OK)" : " (No Arcade Files)").append('\n');
         sb.append("All Files Access: ").append(hasAllFilesAccess() ? "Granted" : "Denied").append('\n');
 
         String padName = "";
@@ -1166,6 +1178,7 @@ public class OutRunActivity extends SDLActivity {
         String gpuLine = null;
         String initLine = null;
         String d3d9Line = null;
+        String smaaLine = null;
         String lastFrame = null;
         int errorCount = 0;
         try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(logFile), StandardCharsets.UTF_8))) {
@@ -1174,6 +1187,7 @@ public class OutRunActivity extends SDLActivity {
                 if (line.contains("Vulkan GPU:")) gpuLine = line.trim();
                 else if (line.contains("[vk-init]")) initLine = line.trim();
                 else if (line.contains("[vk-d3d9]")) d3d9Line = line.trim();
+                else if (line.contains("[vk-smaa]")) smaaLine = line.trim();
                 else if (line.contains("[Presenter::draw]")) lastFrame = line.trim();
                 if (line.contains("VK_ERROR") || line.contains("VUID-") || line.contains("Invalid Vulkan")
                         || (line.contains("fault=") && !line.contains("fault=0x0"))) {
@@ -1188,6 +1202,7 @@ public class OutRunActivity extends SDLActivity {
         if (gpuLine != null) sb.append(gpuLine).append('\n');
         if (initLine != null) sb.append(initLine).append('\n');
         if (d3d9Line != null) sb.append(d3d9Line).append('\n');
+        if (smaaLine != null) sb.append(smaaLine).append('\n');
         if (lastFrame != null) sb.append(lastFrame).append('\n');
         sb.append("Error/Fault Lines: ").append(errorCount);
         return sb.toString();
@@ -1347,22 +1362,101 @@ public class OutRunActivity extends SDLActivity {
         });
     }
 
+    private String readAntialiasingKeySafe() {
+        if (SDLActivity.mBrokenLibraries) return "off";
+        try {
+            String key = nativeGetAntialiasingKey();
+            if (key != null && !key.isEmpty()) return key;
+        } catch (Throwable ignored) {}
+        return "off";
+    }
+
+    private static String antialiasingLabel(String key) {
+        if ("fxaa".equals(key)) return "FXAA";
+        if ("smaa".equals(key) || "smaa1x".equals(key)) return "SMAA 1x";
+        if ("msaa2".equals(key)) return "MSAA 2x";
+        if ("msaa4".equals(key)) return "MSAA 4x";
+        return "Off (Default)";
+    }
+
+    private int[] readArcadeConfigSafe() {
+        int[] def = new int[] { 0, 0, 0 };
+        if (SDLActivity.mBrokenLibraries) return def;
+        try {
+            int[] cfg = nativeGetArcadeConfig();
+            if (cfg != null && cfg.length >= 3) return cfg;
+        } catch (Throwable ignored) {}
+        return def;
+    }
+
+    private static String arcadeHudLabel(int[] arcadeCfg) {
+        final boolean on = arcadeCfg[1] != 0;
+        final boolean avail = arcadeCfg[2] != 0;
+        if (on) {
+            return avail ? "Arcade (Lindbergh)" : "Arcade (Requires Lindbergh Files)";
+        }
+        return avail ? "PC (Default)" : "PC (Default / No Arcade Files)";
+    }
+
     public void openDisplaySettingsDialog() {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 if (isFinishing()) return;
+                final String aaKey = readAntialiasingKeySafe();
+                final int[] arcadeCfg = readArcadeConfigSafe();
                 final String[] items = {
+                    "Anti-Aliasing: " + antialiasingLabel(aaKey),
+                    "Arcade HUD: " + arcadeHudLabel(arcadeCfg),
                     "Aspect Mode: " + getAspectModeLabel(),
                     "Cutout Safe-Area: " + (isCutoutSafeArea() ? "On (Avoid Notch)" : "Off (Full Screen)"),
                     "Conservative Vulkan Mode: " + getConservativeMobileLabel()
                 };
                 new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle("Display & Vulkan Debug")
+                        .setTitle("Display & Graphics")
                         .setItems(items, new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 if (which == 0) {
+                                    final String[] choices = {
+                                        "Off (Fastest / Default)",
+                                        "FXAA (Fast Post-Process)",
+                                        "SMAA 1x (MIT Subpixel Morphological)"
+                                    };
+                                    final String[] vals = { "off", "fxaa", "smaa" };
+                                    int checked = 0;
+                                    if ("fxaa".equals(aaKey)) checked = 1;
+                                    else if ("smaa".equals(aaKey) || "smaa1x".equals(aaKey)) checked = 2;
+                                    new AlertDialog.Builder(OutRunActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                            .setTitle("Anti-Aliasing (Live)")
+                                            .setSingleChoiceItems(choices, checked, new DialogInterface.OnClickListener() {
+                                                @Override
+                                                public void onClick(DialogInterface d2, int idx) {
+                                                    String applied = vals[idx];
+                                                    if (!SDLActivity.mBrokenLibraries) {
+                                                        try { applied = nativeSetAntialiasingKey(vals[idx]); } catch (Throwable ignored) {}
+                                                    }
+                                                    showToast("Anti-Aliasing: " + antialiasingLabel(applied) + " (applied live)");
+                                                    d2.dismiss();
+                                                    openDisplaySettingsDialog();
+                                                }
+                                            })
+                                            .setNegativeButton("Back", new DialogInterface.OnClickListener() {
+                                                @Override public void onClick(DialogInterface d2, int w) { openDisplaySettingsDialog(); }
+                                            })
+                                            .show();
+                                } else if (which == 1) {
+                                    boolean nextHud = (arcadeCfg[1] == 0);
+                                    if (!SDLActivity.mBrokenLibraries) {
+                                        try { nativeSetArcadeHud(nextHud); } catch (Throwable ignored) {}
+                                    }
+                                    if (nextHud && arcadeCfg[2] == 0) {
+                                        showToast("Arcade HUD: On (saved — copy Lindbergh arcade files into arcade/ to activate)");
+                                    } else {
+                                        showToast("Arcade HUD: " + (nextHud ? "Arcade (applied live)" : "PC (applied live)"));
+                                    }
+                                    openDisplaySettingsDialog();
+                                } else if (which == 2) {
                                     final String[] choices = {
                                         "Auto (Device Native)",
                                         "16:9 Locked (Pillarbox)",
@@ -1382,13 +1476,13 @@ public class OutRunActivity extends SDLActivity {
                                             })
                                             .setNegativeButton("Cancel", null)
                                             .show();
-                                } else if (which == 1) {
+                                } else if (which == 3) {
                                     boolean next = !isCutoutSafeArea();
                                     getDisplayPrefs().edit().putBoolean(KEY_CUTOUT_SAFE, next).apply();
                                     applyDisplaySettings();
                                     showToast("Cutout Safe-Area: " + (next ? "On" : "Off"));
                                     openDisplaySettingsDialog();
-                                } else if (which == 2) {
+                                } else if (which == 4) {
                                     final String[] choices = {
                                         "Auto (GPU Vendor Default)",
                                         "Force ON (Single-Threaded / Mali Debug)",
@@ -1958,6 +2052,7 @@ public class OutRunActivity extends SDLActivity {
             @Override public void run() {
                 if (isFinishing()) return;
                 final int[] cfg = readWave3ConfigSafe();
+                final int[] arcadeCfg = readArcadeConfigSafe();
                 final String[] camLabels = { "Off (Stock)", "Subtle", "Arcade" };
                 final String camText = camLabels[Math.max(0, Math.min(2, cfg[0]))];
                 final String hapText = (cfg[1] == 0)
@@ -1966,10 +2061,14 @@ public class OutRunActivity extends SDLActivity {
                 final String gyroText = (cfg[7] == 0)
                         ? "Off (Zero Overhead)"
                         : ("On (DZ " + cfg[8] + "\u00B0, Sens " + cfg[9] + ")");
+                final String directSteerText = (arcadeCfg[0] != 0)
+                        ? "On (Direct 1:1 Arcade)"
+                        : "Off (PC Curve / Default)";
 
                 String[] items = new String[] {
                     "Radio: Next Track  [Select+R1 / L3+R3 / D-Pad Up]",
                     "Radio: Previous Track  [Select+L1 / D-Pad Down]",
+                    "Direct Steering (Curve Bypass): " + directSteerText,
                     "Dynamic Speed Camera: " + camText,
                     "Haptics (Per-Event): " + hapText,
                     "Gyro Steering: " + gyroText
@@ -1988,10 +2087,17 @@ public class OutRunActivity extends SDLActivity {
                                         try { nativeRadioSkip(-1); } catch (Throwable ignored) {}
                                     }
                                 } else if (which == 2) {
-                                    openDynamicCameraDialog(cfg[0]);
+                                    boolean nextDirect = (arcadeCfg[0] == 0);
+                                    if (!SDLActivity.mBrokenLibraries) {
+                                        try { nativeSetSteeringCurveBypass(nextDirect); } catch (Throwable ignored) {}
+                                    }
+                                    showToast("Direct Steering: " + (nextDirect ? "On (Direct 1:1)" : "Off (PC Curve)"));
+                                    openGameplayFeelDialog();
                                 } else if (which == 3) {
-                                    openHapticsDialog(cfg);
+                                    openDynamicCameraDialog(cfg[0]);
                                 } else if (which == 4) {
+                                    openHapticsDialog(cfg);
+                                } else if (which == 5) {
                                     openGyroDialog(cfg);
                                 }
                             }

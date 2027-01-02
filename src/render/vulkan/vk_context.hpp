@@ -363,7 +363,7 @@ private:
     void pso_loop();void pso_join();
     static void copy_create_info(PipelineJob&,const VkGraphicsPipelineCreateInfo&);
     std::map<std::array<std::uint32_t,15>,VkSampler> samplers_;
-    std::array<VkShaderModule,15> shaders_{};
+    std::array<VkShaderModule,18> shaders_{};
     std::map<std::pair<unsigned,std::array<std::int32_t,33>>,VkShaderModule> prepared_shaders_;
     std::map<std::pair<unsigned,std::array<std::int32_t,33>>,VkShaderModule> linked_shaders_;
     std::uint64_t prepared_shader_uses_{};

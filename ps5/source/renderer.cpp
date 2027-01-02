@@ -327,7 +327,7 @@ struct RendererImpl {
     std::uint32_t loading_scene_index{};
     std::uint32_t loading_scene_offset{};
     bool frontend_visible{true};
-    bool video_pending{},video_fxaa{};       // Options > Settings enhancement rows (ps5_renderer_set_video)
+    bool video_pending{},video_fxaa{},video_smaa{};       // Options > Settings enhancement rows (ps5_renderer_set_video / ps5_renderer_set_smaa)
     unsigned video_width{},video_height{},video_msaa{1};
     bool movie_visible{};
     bool start_loading_visible{};
@@ -454,6 +454,11 @@ void ps5_renderer_set_video(Ps5Renderer& renderer,unsigned width,unsigned height
     auto* r=static_cast<RendererImpl*>(renderer.impl);if(!r)return;
     renderer_settle(r);
     g_widescreen=widescreen;r->video_width=width;r->video_height=height;r->video_msaa=msaa;r->video_fxaa=fxaa;r->video_pending=true;
+}
+void ps5_renderer_set_smaa(Ps5Renderer& renderer,bool smaa){
+    auto* r=static_cast<RendererImpl*>(renderer.impl);if(!r)return;
+    renderer_settle(r);
+    r->video_smaa=smaa;
 }
 void ps5_renderer_scene_to_frame(Ps5Renderer& renderer){
 #ifdef OR2_PS5_VULKAN

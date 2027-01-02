@@ -47,6 +47,8 @@ public:
     void set_fsr4_native(bool on){fsr4_native_=on;}
     bool fsr4_native()const override{return fsr4_native_;}
     void set_msaa_available(bool x2,bool x4);
+    using SmaaPush=std::function<void(bool enabled)>;
+    void set_smaa_available(bool available,SmaaPush push={});
     void set_transparency_sample_available(bool available){transparency_sample_=available;}
     std::vector<TransparencyAa> transparency_aa_modes()const override;
     // The port's built-in settings, before options.ini (SETTINGS > RESET).
@@ -86,7 +88,7 @@ public:
     void apply(const VideoSettings&)override;
     bool needs_restart(const VideoSettings& s)const override{return (!pace_&&effective_rate(s)!=start_rate_)||(!apis_.empty()&&!switch_api_&&s.api!=launch_api_);}
     VideoSettings supported(VideoSettings)const;   // a loaded setting made valid
-    // options.ini keys: widescreen=0/1, aspect=4:3/16:9/21:9/32:9, resolution=WxH, antialiasing=off/msaa2/msaa4/fxaa/fsr3.1/metalfx, framerate=60/120, fsr_quality and sharpening.
+    // options.ini keys: widescreen=0/1, aspect=4:3/16:9/21:9/32:9, resolution=WxH, antialiasing=off/msaa2/msaa4/fxaa/smaa/fsr3.1/metalfx, framerate=60/120, fsr_quality and sharpening.
     static bool parse_option(const std::string& key,const std::string& value,VideoSettings&);
 private:
     void push()const;
@@ -104,7 +106,8 @@ private:
     FsrPush fsr_push_;
     bool frame_generation_{},saved_generation_{};
     unsigned dlss_generation_max_{};bool fsr4_native_{};
-    bool transparency_sample_{true},msaa2_{true},msaa4_{true};
+    bool transparency_sample_{true},msaa2_{true},msaa4_{true},smaa_available_{false};
+    SmaaPush smaa_push_;
     std::vector<std::pair<std::string,std::string>> apis_;std::uint8_t launch_api_{};ApiPush switch_api_;
     DisplayPush display_push_;bool shown_fullscreen_{};
     Antialiasing loaded_aa_{Antialiasing::Off};

@@ -91,9 +91,27 @@ static void open_persistent_log(const std::string& ext_dir) {
 }
 
 static std::string g_controls_path;
+static std::string g_options_path;
 static std::string g_active_pad_name;
 static std::mutex g_controls_mutex;
+static std::mutex g_options_mutex;
 static std::atomic<bool> g_controls_reload{false};
+static std::atomic<int> g_current_aa{int(outrun::enhancements::Antialiasing::Off)};
+static std::atomic<int> g_pending_aa{-1};
+
+static std::string resolve_options_path() {
+    const auto& p = outrun::enhancements::tweaks_options_path();
+    if (!p.empty()) return p;
+    std::lock_guard<std::mutex> lock(g_options_mutex);
+    return g_options_path;
+}
+
+static void persist_option(const char* key, const std::string& value) {
+    const std::string path = resolve_options_path();
+    if (path.empty()) return;
+    std::lock_guard<std::mutex> lock(g_options_mutex);
+    outrun::enhancements::write_options(path, {{key, value}});
+}
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_outrun2_c2c_OutRunActivity_nativeGetControlsPath(JNIEnv* env, jclass) {
@@ -200,6 +218,64 @@ Java_org_outrun2_c2c_OutRunActivity_nativeSetGyroConfig(JNIEnv*, jclass, jboolea
             {"gyro_sensitivity", std::to_string(sens)},
         });
     }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeGetAntialiasingKey(JNIEnv* env, jclass) {
+    const auto aa = static_cast<outrun::enhancements::Antialiasing>(
+        g_current_aa.load(std::memory_order_acquire));
+    return env->NewStringUTF(outrun::enhancements::antialiasing_key(aa));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetAntialiasingKey(JNIEnv* env, jclass, jstring jkey) {
+    std::string key = "off";
+    if (jkey) {
+        const char* utf = env->GetStringUTFChars(jkey, nullptr);
+        if (utf) {
+            key = utf;
+            env->ReleaseStringUTFChars(jkey, utf);
+        }
+    }
+    outrun::enhancements::Antialiasing aa = outrun::enhancements::Antialiasing::Off;
+    if (!outrun::enhancements::parse_antialiasing(key, aa)) {
+        aa = outrun::enhancements::Antialiasing::Off;
+    }
+    const char* canonical = outrun::enhancements::antialiasing_key(aa);
+    g_current_aa.store(static_cast<int>(aa), std::memory_order_release);
+    g_pending_aa.store(static_cast<int>(aa), std::memory_order_release);
+    persist_option("antialiasing", canonical);
+    LOGI("[vk-video] Android UI set antialiasing=%s (pending live apply)", canonical);
+    return env->NewStringUTF(canonical);
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeGetArcadeConfig(JNIEnv* env, jclass) {
+    jint vals[3];
+    vals[0] = outrun::enhancements::tweak_on(outrun::enhancements::Tweak::SteeringCurveBypass) ? 1 : 0;
+    vals[1] = outrun::enhancements::tweak_on(outrun::enhancements::Tweak::ArcadeHud) ? 1 : 0;
+    vals[2] = outrun::enhancements::arcade_hud_available() ? 1 : 0;
+    jintArray out = env->NewIntArray(3);
+    if (out) {
+        env->SetIntArrayRegion(out, 0, 3, vals);
+    }
+    return out;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetSteeringCurveBypass(JNIEnv*, jclass, jboolean enabled) {
+    const bool on = (enabled == JNI_TRUE);
+    outrun::enhancements::set_tweak(outrun::enhancements::Tweak::SteeringCurveBypass, on);
+    persist_option("steering_curve_bypass", on ? "1" : "0");
+    LOGI("[input] Android UI set steering_curve_bypass=%d (live)", int(on));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_outrun2_c2c_OutRunActivity_nativeSetArcadeHud(JNIEnv*, jclass, jboolean enabled) {
+    const bool on = (enabled == JNI_TRUE);
+    outrun::enhancements::set_tweak(outrun::enhancements::Tweak::ArcadeHud, on);
+    persist_option("arcade_hud", on ? "1" : "0");
+    LOGI("[hud] Android UI set arcade_hud=%d (available=%d, live)", int(on), int(outrun::enhancements::arcade_hud_available()));
 }
 
 static void android_show_now_playing_toast(const std::string& label) {
@@ -340,6 +416,17 @@ public:
         if (g_android_paused_.load(std::memory_order_acquire) ||
             !g_android_surface_ready_.load(std::memory_order_acquire)) {
             return true;
+        }
+        const int pending_aa = g_pending_aa.exchange(-1, std::memory_order_acq_rel);
+        if (pending_aa >= 0) {
+            if (auto* vb = outrun::enhancements::video_backend()) {
+                auto next = vb->current();
+                next.antialiasing = static_cast<outrun::enhancements::Antialiasing>(pending_aa);
+                vb->apply(next);
+                const auto applied = vb->current().antialiasing;
+                g_current_aa.store(static_cast<int>(applied), std::memory_order_release);
+                LOGI("[vk-video] Live applied antialiasing=%s", outrun::enhancements::antialiasing_key(applied));
+            }
         }
         host_.widescreen = outrun::ps5_runtime::g_widescreen;
         // Enforce 60.0 Hz frame pacing (16.666 ms per frame) to prevent game logic fast-forward
@@ -1265,6 +1352,10 @@ extern "C" int SDL_main(int argc, char* argv[]) {
             video_start.antialiasing = outrun::enhancements::Antialiasing::Off;
             video_start.frame_rate = 60;
             const std::string options_path = diag.options_path.empty() ? (retail_root + "/options.ini") : diag.options_path;
+            {
+                std::lock_guard<std::mutex> lock(g_options_mutex);
+                g_options_path = options_path;
+            }
             if (std::FILE* opt_f = std::fopen(options_path.c_str(), "rb")) {
                 char line[512]{};
                 while (std::fgets(line, sizeof(line), opt_f)) {
@@ -1331,8 +1422,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
 
             if (auto* vk = outrun::ps5_runtime::ps5_renderer_api_device(renderer)) {
                 video.set_msaa_available(vk->msaa_available(2), vk->msaa_available(4));
+                video.set_smaa_available(true, [&renderer](bool on) {
+                    outrun::ps5_runtime::ps5_renderer_set_smaa(renderer, on);
+                });
                 video.set_transparency_sample_available(vk->transparency_sample_available());
-                LOGI("[vk-video] msaa2=%d msaa4=%d transparency_sample=%d active_aa=%s res=%ux%u wide=%d",
+                LOGI("[vk-video] msaa2=%d msaa4=%d smaa1x=1 transparency_sample=%d active_aa=%s res=%ux%u wide=%d",
                      int(vk->msaa_available(2)), int(vk->msaa_available(4)),
                      int(vk->transparency_sample_available()),
                      outrun::enhancements::antialiasing_key(video.current().antialiasing),
@@ -1340,9 +1434,11 @@ extern "C" int SDL_main(int argc, char* argv[]) {
                      int(video.current().widescreen));
             }
 
-            video.attach([&renderer](std::uint32_t w, std::uint32_t h, bool wide, unsigned msaa, bool fxaa) {
+            video.attach([&renderer, &video](std::uint32_t w, std::uint32_t h, bool wide, unsigned msaa, bool fxaa) {
+                g_current_aa.store(static_cast<int>(video.current().antialiasing), std::memory_order_release);
                 outrun::ps5_runtime::ps5_renderer_set_video(renderer, w, h, wide, msaa, fxaa);
             });
+            g_current_aa.store(static_cast<int>(video.current().antialiasing), std::memory_order_release);
             outrun::enhancements::set_video_backend(&video, "android");
             diag.widescreen = video.current().widescreen;
 

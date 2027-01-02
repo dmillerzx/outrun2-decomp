@@ -67,6 +67,7 @@ struct Ps5Renderer { void* impl{}; };
 // buffer pixels), 16:9 and the antialiasing (MSAA 1 / 2 / 4 samples, or FXAA),
 // applied before the next frame.
 void ps5_renderer_set_video(Ps5Renderer&,unsigned width,unsigned height,bool widescreen,unsigned msaa,bool fxaa);
+void ps5_renderer_set_smaa(Ps5Renderer&,bool smaa);
 // The 2D layer starts (PC 42D710): the 3D scene's MSAA resolve or FXAA.
 void ps5_renderer_scene_to_frame(Ps5Renderer&);
 // The upscaler's camera for this frame, in packet order with the scene's draws.

@@ -78,6 +78,7 @@ add_custom_command(OUTPUT "${OR2_ANDROID_VK_SHADERS}"
         "${OR2_VK_DIR}/vk_context.hpp" "${OR2_VK_DIR}/fxaa.frag" "${OR2_ROOT}/switch/shaders/pc_ffp_fsh.glsl"
         "${OR2_ROOT}/switch/shaders/pc_ps11_uber_fsh.glsl" "${OR2_ROOT}/switch/shaders/pc_ps14_uber_fsh.glsl"
         "${OR2_ROOT}/switch/shaders/pc_vs_uber_vsh.glsl" "${OR2_ROOT}/src/enhancements/fsr_build/frame_generation_stability.frag"
+        "${OR2_ROOT}/switch/shaders/third_party/SMAA.hlsl"
 )
 
 add_library(main SHARED
