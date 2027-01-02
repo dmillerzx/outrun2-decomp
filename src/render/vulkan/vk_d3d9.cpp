@@ -927,7 +927,7 @@ void VulkanD3D9Device::finish_scene(){
     if(smaa_){
         const unsigned w=back_->width,h=back_->height;
         if(!fxaa_copy_)fxaa_copy_=context_.image(w,h);
-        if(!smaa_edges_)smaa_edges_=context_.image(w,h);
+        if(!smaa_edges_)smaa_edges_=context_.image(w,h,1,1,VK_FORMAT_R8G8_UNORM);
         if(!smaa_weights_)smaa_weights_=context_.image(w,h);
         if(!smaa_area_tex_){
             smaa_area_tex_=context_.image(smaa_luts::AreaWidth,smaa_luts::AreaHeight);
@@ -941,10 +941,9 @@ void VulkanD3D9Device::finish_scene(){
         }
         if(!smaa_logged_||smaa_logged_w_!=w||smaa_logged_h_!=h){
             smaa_logged_=true;smaa_logged_w_=w;smaa_logged_h_=h;
-            std::fprintf(stdout,"[vk-smaa] SMAA 1x active (%ux%u, MIT iryoku/smaa High, AreaTex=%ux%u, SearchTex=%ux%u)\n",
+            std::fprintf(stdout,"[vk-smaa] SMAA 1x active (%ux%u, MIT iryoku/smaa Medium, edges=RG8, zero-copy ping-pong, LOAD_OP_DONT_CARE, AreaTex=%ux%u, SearchTex=%ux%u)\n",
                 w,h,smaa_luts::AreaWidth,smaa_luts::AreaHeight,smaa_luts::SearchWidth,smaa_luts::SearchHeight);
         }
-        context_.copy(back_,fxaa_copy_);
         const float metrics[4]{1.f/float(w),1.f/float(h),float(w),float(h)};
         std::array<Slice,3> uniforms{};
         uniforms[0]=context_.uniform(0,metrics,sizeof metrics);
@@ -958,11 +957,10 @@ void VulkanD3D9Device::finish_scene(){
         const VkViewport viewport{0,0,float(w),float(h),0,1};
         const VkRect2D rect{{0,0},{w,h}};
         const float blend[4]{};
-        auto draw_smaa_pass=[&](const Texture& dst,unsigned shader_id,const std::array<Texture,12>& texs,const std::array<VkSampler,12>& samps,bool clear_dst){
+        auto draw_smaa_pass=[&](const Texture& dst,unsigned shader_id,const std::array<Texture,12>& texs,const std::array<VkSampler,12>& samps){
             context_.end_pass();
-            if(clear_dst)context_.clear({dst,{}},1,0x00000000u,1.f,0u);
             const auto desc=context_.descriptors(uniforms,texs,samps);
-            context_.target({dst,{}},false);
+            context_.target({dst,{}},false,true);
             PipelineState p{};p.layout=2;p.shader=shader_id;p.format=dst->format;
             p.render[RS_CULLMODE]=CULL_NONE;p.render[RS_COLORWRITEENABLE]=15;
             const auto cmd=context_.commands();
@@ -973,25 +971,26 @@ void VulkanD3D9Device::finish_scene(){
             vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,context_.pipeline_layout(),0,1,&desc,unsigned(offsets.size()),offsets.data());
             vkCmdDraw(cmd,3,1,0,0);
         };
-        // Pass 1: Luma edge detection (discard relies on zero-cleared edges target).
+        // Pass 1: Luma edge detection directly from back_ into RG8 edges (no discard, no clear, point sample).
         {
-            std::array<Texture,12> texs{};texs[0]=fxaa_copy_;
-            std::array<VkSampler,12> samps{};samps[0]=linear_clamp;
-            draw_smaa_pass(smaa_edges_,4u,texs,samps,true);
+            std::array<Texture,12> texs{};texs[0]=back_;
+            std::array<VkSampler,12> samps{};samps[0]=point_clamp;
+            draw_smaa_pass(smaa_edges_,4u,texs,samps);
         }
-        // Pass 2: Blending weight calculation (AreaTex linear, SearchTex point).
+        // Pass 2: Blending weight calculation (AreaTex linear, SearchTex point, no clear).
         {
             std::array<Texture,12> texs{};texs[0]=smaa_edges_;texs[1]=smaa_area_tex_;texs[2]=smaa_search_tex_;
             std::array<VkSampler,12> samps{};samps[0]=linear_clamp;samps[1]=linear_clamp;samps[2]=point_clamp;
-            draw_smaa_pass(smaa_weights_,5u,texs,samps,true);
+            draw_smaa_pass(smaa_weights_,5u,texs,samps);
         }
-        // Pass 3: Neighborhood blending into back buffer.
+        // Pass 3: Neighborhood blending from back_ into fxaa_copy_, then ping-pong swap back_.
         {
-            std::array<Texture,12> texs{};texs[0]=fxaa_copy_;texs[1]=smaa_weights_;
+            std::array<Texture,12> texs{};texs[0]=back_;texs[1]=smaa_weights_;
             std::array<VkSampler,12> samps{};samps[0]=linear_clamp;samps[1]=linear_clamp;
-            draw_smaa_pass(back_,6u,texs,samps,false);
+            draw_smaa_pass(fxaa_copy_,6u,texs,samps);
         }
         context_.end_pass();
+        std::swap(back_,fxaa_copy_);
         ++smaa_passes;
         return;
     }

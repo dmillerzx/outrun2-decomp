@@ -128,7 +128,7 @@ public:
     void transition(const Texture& t,VkImageLayout layout){
         if(t&&(!recording_||t->retained_by!=this||t->retained_epoch!=recording_epoch_||t->layout!=layout))transition_image(t,layout);
     }
-    void target(const Target&,bool allow_parallel=true);
+    void target(const Target&,bool allow_parallel=true,bool discard_colour=false);
     void end_pass();
     void clear(const Target&,unsigned flags,std::uint32_t argb,float depth,unsigned stencil);
     Slice allocate(const void*,std::size_t,VkDeviceSize alignment=16);

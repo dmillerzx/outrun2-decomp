@@ -871,7 +871,7 @@ void Context::load_pipeline_cache(){
                     std::memcmp(data.data()+16,properties_.pipelineCacheUUID,VK_UUID_SIZE)==0&&
                     hash_bytes(data.data(),data.size(),hash_bytes(cached_states_.data(),cached_states_.size()*sizeof(PipelineState)))==header.checksum;}
             for(const auto& key:cached_states_)if(key.layout>3||(key.shader>2&&!(key.layout==2&&key.shader>=3&&key.shader<=6))||(key.samples!=1&&key.samples!=2&&key.samples!=4)||
-                key.samples>max_samples_||key.depth>1||(key.format!=VK_FORMAT_R8G8B8A8_UNORM&&key.format!=VK_FORMAT_B8G8R8A8_UNORM))valid=false;
+                key.samples>max_samples_||key.depth>1||(key.format!=VK_FORMAT_R8G8B8A8_UNORM&&key.format!=VK_FORMAT_B8G8R8A8_UNORM&&!(key.layout==2&&key.shader==4&&key.format==VK_FORMAT_R8G8_UNORM)))valid=false;
         }
         std::fclose(file);
         if(!valid){data.clear();cached_states_.clear();std::fprintf(stdout,"[vk-cache] ignored incompatible/corrupt cache\n");}
@@ -1140,7 +1140,8 @@ VkRenderPass Context::render_pass(VkFormat format,unsigned samples,bool depth,bo
     VkAttachmentDescription attachments[5]{};
     const VkFormat formats[]{format,depth_format_,VK_FORMAT_R32G32_SFLOAT,temporal_depth,VK_FORMAT_R8_UNORM};
     for(unsigned i=0;i<5;++i){auto& a=attachments[i];a.format=formats[i];a.samples=VkSampleCountFlagBits(samples);
-        a.loadOp=(i==0&&(clear_mask&1u))||(i==1&&(clear_mask&2u))||(i>=2&&(clear_mask&1u))?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
+        a.loadOp=(i==0&&(clear_mask&1u))||(i==1&&(clear_mask&2u))||(i>=2&&(clear_mask&1u))?VK_ATTACHMENT_LOAD_OP_CLEAR
+            :(i==0&&(clear_mask&8u))?VK_ATTACHMENT_LOAD_OP_DONT_CARE:VK_ATTACHMENT_LOAD_OP_LOAD;
         a.stencilLoadOp=(i==1&&(clear_mask&4u))?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
         a.storeOp=a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
         a.initialLayout=a.finalLayout=i==1?VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;}
@@ -1158,9 +1159,9 @@ VkRenderPass Context::render_pass(VkFormat format,unsigned samples,bool depth,bo
     info.subpassCount=1;info.pSubpasses=&subpass;info.dependencyCount=2;info.pDependencies=dependencies;
     VkRenderPass result{};require(vkCreateRenderPass(device_,&info,nullptr,&result),"Create render pass");passes_[key]=result;return result;
 }
-void Context::target(const Target& target,bool allow_parallel){
+void Context::target(const Target& target,bool allow_parallel,bool discard_colour){
     if(!target.colour)throw std::runtime_error("Missing Vulkan colour target");start();
-    if(pass_live_&&same_target_desc(target,active_)&&(!pass_parallel_||allow_parallel))return;
+    if(pass_live_&&same_target_desc(target,active_)&&(!pass_parallel_||allow_parallel)&&!discard_colour)return;
     unsigned clear_mask=0;
     std::uint32_t argb=0; float depth=1.f; unsigned stencil_value=0;
     {
@@ -1173,6 +1174,7 @@ void Context::target(const Target& target,bool allow_parallel){
             }
         }
     }
+    if(clear_mask==0&&discard_colour&&!target.depth&&!target.motion)clear_mask=8u;
     end_pass();transition(target.colour,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);transition(target.depth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     const auto w=std::max(1u,target.colour->width>>target.level),h=std::max(1u,target.colour->height>>target.level);
     if(target.depth&&(target.depth->width!=w||target.depth->height!=h||target.depth->samples!=target.colour->samples))throw std::runtime_error("Vulkan depth/colour target mismatch");
@@ -1189,7 +1191,7 @@ void Context::target(const Target& target,bool allow_parallel){
     clear_values[3].color={{depth,depth,0.f,0.f}};
     clear_values[4].color={{0.f,0.f,0.f,0.f}};
     VkRenderPassBeginInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};info.renderPass=active_pass_;info.framebuffer=result;info.renderArea.extent={w,h};
-    if(clear_mask){info.clearValueCount=target.motion?5u:target.depth?2u:1u;info.pClearValues=clear_values;}
+    if(clear_mask&7u){info.clearValueCount=target.motion?5u:target.depth?2u:1u;info.pClearValues=clear_values;}
     active_framebuffer_=result;
     pass_parallel_=bool(recording_workers_)&&allow_parallel&&!query_live_;
     vkCmdBeginRenderPass(command_,&info,pass_parallel_?VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS:VK_SUBPASS_CONTENTS_INLINE);pass_live_=true;++render_passes_started;

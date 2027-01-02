@@ -2,6 +2,8 @@
 """Compile the recovered GLSL (switch/shaders) to Vulkan SPIR-V for the shared
 Vulkan back end (src/render/vulkan: PS5 and Linux ports); no game files needed."""
 import argparse
+import concurrent.futures
+import os
 import re
 import struct
 import subprocess
@@ -141,18 +143,31 @@ sources['fxaa.frag'] = (backend / 'fxaa.frag').read_text().replace('layout(bindi
 sources['generation_stability.frag']=(root/'src/enhancements/fsr_build/frame_generation_stability.frag').read_text()
 # MIT iryoku/smaa 1x 3-pass post-process (switch/shaders/third_party/SMAA.hlsl).
 smaa_core = (shaders / 'third_party/SMAA.hlsl').read_text(encoding='latin-1')
+# Replace discard in SMAALumaEdgeDetectionPS with early return(0,0) so every pixel
+# writes cleanly without needing a prior clear pass or triggering mobile TBDR LRZ stalls.
+luma_pos = smaa_core.index('float2 SMAALumaEdgeDetectionPS(')
+luma_end = smaa_core.index('float2 SMAAColorEdgeDetectionPS(', luma_pos)
+luma_fn = smaa_core[luma_pos:luma_end]
+luma_fn_nodiscard, luma_subs = re.subn(
+    r'(if\s*\(\s*dot\s*\(\s*edges\s*,\s*float2\s*\(\s*1\.0\s*,\s*1\.0\s*\)\s*\)\s*==\s*0\.0\s*\)\s*)discard\s*;',
+    r'\1return float2(0.0, 0.0);',
+    luma_fn,
+    count=1,
+)
+assert luma_subs == 1, 'Expected to replace discard inside SMAALumaEdgeDetectionPS'
+smaa_edge_core = smaa_core[:luma_pos] + luma_fn_nodiscard + smaa_core[luma_end:]
 smaa_header = (
     '#version 450\n'
     'layout(location=0) out vec4 outColor;\n'
     'layout(std140,set=0,binding=0) uniform SmaaParams { vec4 metrics; };\n'
     '#define SMAA_GLSL_4\n'
-    '#define SMAA_PRESET_HIGH\n'
+    '#define SMAA_PRESET_MEDIUM\n'
     '#define SMAA_RT_METRICS metrics\n'
 )
 sources['smaa_edge.frag'] = (
     smaa_header
     + 'layout(set=0,binding=3) uniform sampler2D colorTex;\n'
-    + smaa_core
+    + smaa_edge_core
     + '\nvoid main(){vec2 uv=gl_FragCoord.xy*metrics.xy;vec4 offset[3];'
       'SMAAEdgeDetectionVS(uv,offset);'
       'outColor=vec4(SMAALumaEdgeDetectionPS(uv,offset,colorTex),0.0,0.0);}\n'
@@ -284,7 +299,9 @@ for profile in args.profile_cache:
 # must not reintroduce full uber-shader optimization on the console CPU.
 programs.update((kind+1 if kind==3 else kind+5,key) for kind,key in list(programs))
 prepared=[]
-for index,(kind,key) in enumerate(sorted(programs)):
+sorted_programs = sorted(programs)
+def optimize_program(item):
+    index, (kind, key) = item
     name={1:'ps11.frag',2:'ps14.frag',3:'native.vert',4:'native_fsr.vert',6:'ps11_fsr.frag',7:'ps14_fsr.frag'}[kind]
     constant_values=' '.join(f'{i}:{value-1 if i>=17 and kind not in (3,4) else value}' for i,value in enumerate(key))
     symbol=f'prepared_{index}'
@@ -292,10 +309,14 @@ for index,(kind,key) in enumerate(sorted(programs)):
     subprocess.run([args.optimizer,str(binaries[name]),'--set-spec-const-default-value',constant_values,
                     '--freeze-spec-const','--fold-spec-const-op-composite','-O','-o',str(output)],check=True)
     subprocess.run([args.validator,'--target-env','vulkan1.0',str(output)],check=True)
-    data=output.read_bytes();emit(symbol,data)
-    padded=tuple(key)+(0,)*(33-len(key))
-    prepared.append('{'+str(kind)+',{{'+','.join(map(str,padded))+'}},'+symbol+',sizeof('+symbol+')}')
-    print(f'Offline shader {index}: kind={kind}, {binaries[name].stat().st_size} -> {len(data)} bytes')
+    return index, kind, key, name, symbol, output.read_bytes()
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, os.cpu_count() or 4)) as pool:
+    for index, kind, key, name, symbol, data in pool.map(optimize_program, enumerate(sorted_programs)):
+        emit(symbol, data)
+        padded=tuple(key)+(0,)*(33-len(key))
+        prepared.append('{'+str(kind)+',{{'+','.join(map(str,padded))+'}},'+symbol+',sizeof('+symbol+')}')
+        print(f'Offline shader {index}: kind={kind}, {binaries[name].stat().st_size} -> {len(data)} bytes')
 header.append('struct PreparedShader {unsigned kind;std::array<std::int32_t,33> key;const std::uint32_t* words;std::size_t bytes;};')
 header.append('inline constexpr std::array<PreparedShader,'+str(len(prepared))+'> prepared_shaders{{'+','.join(prepared)+'}};')
 # Captured render states can be warmed even on a fresh console.
